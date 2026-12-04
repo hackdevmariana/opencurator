@@ -1,0 +1,33 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# Archivos de Byte-compiled / optimizados
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribución / empaquetado
+build/
+dist/
+*.egg-info/
+
+# Herramientas de testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Entornos de desarrollo IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Archivos de entorno y secretos (¡Nunca subas claves API!)
+.env
+.env.local
+
+# MacOS
+.DS_Store
