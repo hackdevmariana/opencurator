@@ -1,0 +1,147 @@
+## ADDED Requirements
+
+### Requirement: DocumentoMetadata MUST reject unknown fields
+The model MUST be configured with `extra="forbid"`.
+
+#### Scenario: Unknown field is rejected
+- **WHEN** a DocumentoMetadata is built with an undeclared field (e.g. `autor_vista`)
+- **THEN** validation fails with an "Extra inputs are not permitted" error
+
+### Requirement: identity fields MUST be required and version_esquema MUST default to "1.0"
+`id`, `titulo` and `tipo` MUST be provided. `version_esquema` MUST default to `"1.0"`.
+
+#### Scenario: Default version_esquema
+- **WHEN** DocumentoMetadata is built without `version_esquema`
+- **THEN** `version_esquema` equals `"1.0"`
+
+#### Scenario: Missing titulo is rejected
+- **WHEN** DocumentoMetadata is built without `titulo`
+- **THEN** validation fails with a "Field required" error
+
+### Requirement: id MUST be a valid slug
+`id` MUST match `^[a-z0-9]+(-[a-z0-9]+)*$`.
+
+#### Scenario: Valid slug is accepted
+- **WHEN** `id` is `"escuela-salamanca"`
+- **THEN** validation succeeds
+
+#### Scenario: Invalid slug is rejected
+- **WHEN** `id` is `"Escuela de Salamanca"`
+- **THEN** validation fails with an invalid slug error
+
+### Requirement: fecha_creacion and fecha_modificacion MUST be required datetimes
+Both dates MUST be provided as ISO 8601 datetimes (timezone recommended).
+
+#### Scenario: Missing fecha_creacion is rejected
+- **WHEN** DocumentoMetadata is built without `fecha_creacion`
+- **THEN** validation fails with a "Field required" error
+
+### Requirement: fuentes MUST be a non-empty list of FuenteItem
+`fuentes` MUST contain at least one `FuenteItem`, and each item MUST pass the
+FuenteItem validation rules.
+
+#### Scenario: Single valid source is accepted
+- **WHEN** `fuentes` contains one valid FuenteItem
+- **THEN** validation succeeds
+
+#### Scenario: Empty fuentes is rejected
+- **WHEN** `fuentes` is `[]`
+- **THEN** validation fails (minimum length 1)
+
+#### Scenario: Invalid nested source is rejected
+- **WHEN** `fuentes` contains a `pdf` FuenteItem without `archivo_original`
+- **THEN** validation fails with the FuenteItem type error
+
+### Requirement: basado_en entries MUST carry documento_id and hash_cuerpo
+Each `basado_en` item MUST contain `documento_id` (valid slug) and `hash_cuerpo`
+(SHA-256 format). The list MUST default to empty.
+
+#### Scenario: Valid synthesis with dependencies is accepted
+- **WHEN** `basado_en` contains `{"documento_id": "escuela-salamanca", "hash_cuerpo": "sha256:<64 hex>"}`
+- **THEN** validation succeeds
+
+#### Scenario: Empty basado_en is accepted
+- **WHEN** `basado_en` is omitted
+- **THEN** it defaults to `[]`
+
+#### Scenario: Invalid hash in basado_en is rejected
+- **WHEN** an entry has `hash_cuerpo: "sha256:xyz"`
+- **THEN** validation fails with an invalid hash format error
+
+### Requirement: procesamiento and generacion MUST be optional
+Documents created manually MUST remain valid without either block.
+
+#### Scenario: Document without processing or generation is valid
+- **WHEN** both fields are omitted
+- **THEN** both equal `None`
+
+#### Scenario: Document with processing and generation is valid
+- **WHEN** both blocks are provided
+- **THEN** validation succeeds and values are preserved
+
+### Requirement: classification lists MUST default to empty and relations MUST be typed
+`tags`, `conceptos` and `relaciones` MUST default to empty lists; each relation MUST
+validate as a `RelacionMetadata`.
+
+#### Scenario: Classification defaults are empty
+- **WHEN** tags, conceptos and relaciones are omitted
+- **THEN** all three equal `[]`
+
+#### Scenario: Invalid nested relation is rejected
+- **WHEN** `relaciones` contains an entry with `estado: "pendiente"`
+- **THEN** validation fails with the RelacionMetadata state error
+
+### Requirement: revision and vigencia MUST default to their governance defaults
+`revision` MUST default to `RevisionMetadata()` (`estado="borrador"`) and `vigencia`
+MUST default to `VigenciaMetadata()` (`estado="vigente"`).
+
+#### Scenario: Governance defaults are applied
+- **WHEN** revision and vigencia are omitted
+- **THEN** `revision.estado` is `"borrador"` and `vigencia.estado` is `"vigente"`
+
+### Requirement: hash_cuerpo MUST be null or match the SHA-256 format
+When present, `hash_cuerpo` MUST match `^sha256:[a-f0-9]{64}$`.
+
+#### Scenario: Valid hash_cuerpo is accepted
+- **WHEN** `hash_cuerpo` is `"sha256:"` followed by 64 lowercase hex characters
+- **THEN** validation succeeds
+
+#### Scenario: Malformed hash_cuerpo is rejected
+- **WHEN** `hash_cuerpo` is `"abc123"`
+- **THEN** validation fails with an invalid hash format error
+
+### Requirement: verified documents MUST be fully approved
+When `revision.estado` is `"verificado"`, the document MUST provide `hash_cuerpo`,
+`revision.hash_aprobado` and `revision.aprobado_por`.
+
+#### Scenario: Verified document without hash_cuerpo is rejected
+- **WHEN** revision.estado is `"verificado"` and `hash_cuerpo` is `None`
+- **THEN** validation fails requiring `hash_cuerpo`
+
+#### Scenario: Verified document without hash_aprobado is rejected
+- **WHEN** revision.estado is `"verificado"` with `hash_cuerpo` but without `revision.hash_aprobado`
+- **THEN** validation fails requiring `revision.hash_aprobado`
+
+#### Scenario: Verified document without aprobado_por is rejected
+- **WHEN** revision.estado is `"verificado"` with hash_cuerpo and hash_aprobado but without `revision.aprobado_por`
+- **THEN** validation fails requiring `revision.aprobado_por`
+
+#### Scenario: Fully verified document is accepted
+- **WHEN** revision.estado is `"verificado"` with hash_cuerpo, hash_aprobado and aprobado_por
+- **THEN** validation succeeds
+
+### Requirement: helper methods MUST produce slugs, hashes and Markdown
+`generar_id` MUST produce a slug, `calcular_hash` MUST produce a SHA-256 string,
+and `to_frontmatter`/`to_markdown` MUST round-trip through YAML.
+
+#### Scenario: generar_id produces a valid slug
+- **WHEN** `generar_id("La Escuela de Salamanca")` is called
+- **THEN** the result matches the slug pattern
+
+#### Scenario: calcular_hash produces SHA-256 format
+- **WHEN** `calcular_hash("contenido")` is called
+- **THEN** the result matches `^sha256:[a-f0-9]{64}$`
+
+#### Scenario: Markdown round-trips through frontmatter
+- **WHEN** `to_markdown(cuerpo)` output is parsed back into DocumentoMetadata
+- **THEN** identity, governance and hash values are preserved
