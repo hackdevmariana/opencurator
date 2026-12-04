@@ -1,0 +1,291 @@
+"""Tests for the documento-schema specification.
+
+Spec: openspec/changes/add-root-document-schema/specs/documento-schema/spec.md
+"""
+
+import re
+from datetime import datetime, timezone
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from schemas.documento import DependenciaDocumento, DocumentoMetadata
+from schemas.fuente import FuenteItem
+
+VALID_HASH = "sha256:" + "a" * 64
+VALID_HASH_B = "sha256:" + "b" * 64
+NOW = datetime(2026, 12, 4, 10, 30, tzinfo=timezone.utc)
+SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+HASH_PATTERN = r"^sha256:[a-f0-9]{64}$"
+
+
+def _payload(**overrides):
+    data = {
+        "id": "escuela-salamanca",
+        "titulo": "La Escuela de Salamanca",
+        "tipo": "fuente",
+        "fecha_creacion": NOW,
+        "fecha_modificacion": NOW,
+        "fuentes": [
+            {
+                "id": "fuente-libro-vitoria-001",
+                "tipo": "libro",
+                "titulo": "Relectio de Indis",
+                "autor": ["Francisco de Vitoria"],
+            }
+        ],
+    }
+    data.update(overrides)
+    return data
+
+
+def _minima(**overrides) -> DocumentoMetadata:
+    return DocumentoMetadata(**_payload(**overrides))
+
+
+# --- Requirement: reject unknown fields -------------------------------------
+
+
+def test_unknown_field_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(autor_vista="ana")
+    assert "Extra inputs are not permitted" in str(exc.value)
+
+
+# --- Requirement: identity fields and version_esquema -----------------------
+
+
+def test_default_version_esquema():
+    assert _minima().version_esquema == "1.0"
+
+
+def test_missing_titulo_is_rejected():
+    payload = _payload()
+    payload.pop("titulo")
+    with pytest.raises(ValidationError) as exc:
+        DocumentoMetadata(**payload)
+    assert "Field required" in str(exc.value)
+
+
+# --- Requirement: id MUST be a valid slug ----------------------------------
+
+
+def test_valid_slug_is_accepted():
+    assert _minima().id == "escuela-salamanca"
+
+
+def test_invalid_slug_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(id="Escuela de Salamanca")
+    assert "valid slug" in str(exc.value)
+
+
+# --- Requirement: dates are required datetimes -----------------------------
+
+
+def test_missing_fecha_creacion_is_rejected():
+    payload = _payload()
+    payload.pop("fecha_creacion")
+    with pytest.raises(ValidationError) as exc:
+        DocumentoMetadata(**payload)
+    assert "Field required" in str(exc.value)
+
+
+# --- Requirement: fuentes non-empty list of FuenteItem ---------------------
+
+
+def test_single_valid_source_is_accepted():
+    doc = _minima()
+    assert len(doc.fuentes) == 1
+    assert isinstance(doc.fuentes[0], FuenteItem)
+
+
+def test_empty_fuentes_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(fuentes=[])
+    assert "at least 1 item" in str(exc.value)
+
+
+def test_invalid_nested_source_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(fuentes=[{"id": "fuente-pdf-001", "tipo": "pdf"}])
+    assert "archivo_original" in str(exc.value)
+
+
+# --- Requirement: basado_en entries ----------------------------------------
+
+
+def test_valid_synthesis_with_basado_en():
+    doc = _minima(
+        tipo="sintesis",
+        basado_en=[
+            {"documento_id": "escuela-salamanca", "hash_cuerpo": VALID_HASH_B}
+        ],
+    )
+    assert doc.tipo == "sintesis"
+    assert len(doc.basado_en) == 1
+    assert isinstance(doc.basado_en[0], DependenciaDocumento)
+    assert doc.basado_en[0].documento_id == "escuela-salamanca"
+    assert doc.basado_en[0].hash_cuerpo == VALID_HASH_B
+
+
+def test_empty_basado_en_defaults():
+    assert _minima().basado_en == []
+
+
+def test_invalid_hash_in_basado_en_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            basado_en=[
+                {"documento_id": "escuela-salamanca", "hash_cuerpo": "sha256:xyz"}
+            ]
+        )
+    assert "Invalid hash format" in str(exc.value)
+
+
+# --- Requirement: procesamiento and generacion are optional ----------------
+
+
+def test_document_without_processing_or_generation():
+    doc = _minima()
+    assert doc.procesamiento is None
+    assert doc.generacion is None
+
+
+def test_document_with_processing_and_generation():
+    doc = _minima(
+        procesamiento={"herramienta": "marker", "fecha_conversion": NOW},
+        generacion={"proveedor": "ollama", "modelo": "qwen3"},
+    )
+    assert doc.procesamiento.herramienta == "marker"
+    assert doc.generacion.proveedor == "ollama"
+    assert doc.generacion.modelo == "qwen3"
+
+
+# --- Requirement: classification lists and typed relations -----------------
+
+
+def test_classification_defaults_are_empty():
+    doc = _minima()
+    assert doc.tags == []
+    assert doc.conceptos == []
+    assert doc.relaciones == []
+
+
+def test_invalid_nested_relation_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            relaciones=[
+                {"destino": "otra-escuela", "tipo": "relacionado_con", "estado": "pendiente"}
+            ]
+        )
+    message = str(exc.value)
+    for allowed in ("sugerida", "confirmada", "rechazada"):
+        assert allowed in message
+
+
+# --- Requirement: governance defaults --------------------------------------
+
+
+def test_governance_defaults_are_applied():
+    doc = _minima()
+    assert doc.revision.estado == "borrador"
+    assert doc.vigencia.estado == "vigente"
+
+
+# --- Requirement: hash_cuerpo format ---------------------------------------
+
+
+def test_valid_hash_cuerpo_is_accepted():
+    doc = _minima(hash_cuerpo=VALID_HASH)
+    assert doc.hash_cuerpo == VALID_HASH
+
+
+def test_malformed_hash_cuerpo_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(hash_cuerpo="abc123")
+    assert "Invalid hash format" in str(exc.value)
+
+
+# --- Requirement: verified documents MUST be fully approved -----------------
+
+
+def test_verified_without_hash_cuerpo_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            revision={
+                "estado": "verificado",
+                "aprobado_por": "ana",
+                "hash_aprobado": VALID_HASH,
+            }
+        )
+    assert "must have 'hash_cuerpo'" in str(exc.value)
+
+
+def test_verified_without_hash_aprobado_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            hash_cuerpo=VALID_HASH,
+            revision={"estado": "verificado", "aprobado_por": "ana"},
+        )
+    assert "must have 'revision.hash_aprobado'" in str(exc.value)
+
+
+def test_verified_without_aprobado_por_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            hash_cuerpo=VALID_HASH,
+            revision={"estado": "verificado", "hash_aprobado": VALID_HASH},
+        )
+    assert "must have 'revision.aprobado_por'" in str(exc.value)
+
+
+def test_fully_verified_document_is_accepted():
+    doc = _minima(
+        hash_cuerpo=VALID_HASH,
+        revision={
+            "estado": "verificado",
+            "aprobado_por": "ana",
+            "hash_aprobado": VALID_HASH,
+        },
+    )
+    assert doc.revision.estado == "verificado"
+    assert doc.revision.aprobado_por == "ana"
+    assert doc.revision.hash_aprobado == VALID_HASH
+    assert doc.hash_cuerpo == VALID_HASH
+
+
+# --- Requirement: helper methods -------------------------------------------
+
+
+def test_generar_id_produces_valid_slug():
+    generado = DocumentoMetadata.generar_id("La Escuela de Salamanca")
+    assert generado == "la-escuela-de-salamanca"
+    assert re.match(SLUG_PATTERN, generado)
+
+
+def test_calcular_hash_produces_sha256_format():
+    assert re.match(HASH_PATTERN, DocumentoMetadata.calcular_hash("contenido"))
+
+
+def test_markdown_roundtrips_through_frontmatter():
+    doc = _minima(hash_cuerpo=VALID_HASH, tags=["historia"])
+    markdown = doc.to_markdown("Cuerpo del documento.")
+
+    assert markdown.startswith("---\n")
+    assert "# La Escuela de Salamanca" in markdown
+    assert "Cuerpo del documento." in markdown
+
+    _, frontmatter, _rest = markdown.split("---\n", 2)
+    data = yaml.safe_load(frontmatter)
+    reconstruido = DocumentoMetadata(**data)
+
+    assert reconstruido.id == doc.id
+    assert reconstruido.titulo == doc.titulo
+    assert reconstruido.tipo == doc.tipo
+    assert reconstruido.revision.estado == doc.revision.estado
+    assert reconstruido.vigencia.estado == doc.vigencia.estado
+    assert reconstruido.hash_cuerpo == doc.hash_cuerpo
+    assert reconstruido.tags == doc.tags
+    assert reconstruido.fuentes[0].id == doc.fuentes[0].id

@@ -1,0 +1,142 @@
+"""Root schema: DocumentoMetadata.
+
+Spec: openspec/changes/add-root-document-schema/specs/documento-schema/spec.md
+Normative reference: docs/DATA_MODEL.md (Root Model: DocumentoMetadata)
+"""
+
+import hashlib
+import re
+from datetime import datetime
+from typing import List, Optional
+
+import yaml
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .enums import TipoDocumento
+from .fuente import FuenteItem
+from .procesamiento import GeneracionMetadata, ProcesamientoMetadata
+from .relacion import RelacionMetadata
+from .revision import RevisionMetadata, VigenciaMetadata
+
+_SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+_HASH_PATTERN = r"^sha256:[a-f0-9]{64}$"
+
+
+class DependenciaDocumento(BaseModel):
+    """A dependency on another document (one ``basado_en`` entry)."""
+
+    model_config = {"extra": "forbid"}
+
+    documento_id: str
+    hash_cuerpo: str  # SHA-256 of the exact version used as source
+
+    @field_validator("documento_id")
+    @classmethod
+    def validar_documento_id(cls, v: str) -> str:
+        if not re.match(_SLUG_PATTERN, v):
+            raise ValueError(
+                "documento_id must be a valid slug (lowercase, numbers, hyphens)"
+            )
+        return v
+
+    @field_validator("hash_cuerpo")
+    @classmethod
+    def validar_hash_cuerpo(cls, v: str) -> str:
+        if not re.match(_HASH_PATTERN, v):
+            raise ValueError(
+                f"Invalid hash format: '{v}'. Must be 'sha256:<64 hex chars>'"
+            )
+        return v
+
+
+class DocumentoMetadata(BaseModel):
+    """Root metadata model of a document (frontmatter contract)."""
+
+    model_config = {"extra": "forbid"}
+
+    # Identity
+    id: str
+    titulo: str
+    tipo: TipoDocumento
+    version_esquema: str = "1.0"
+
+    # Dates
+    fecha_creacion: datetime  # ISO 8601 with timezone
+    fecha_modificacion: datetime
+
+    # Provenance
+    fuentes: List[FuenteItem] = Field(..., min_length=1)
+
+    # Dependencies
+    basado_en: List[DependenciaDocumento] = Field(default_factory=list)
+
+    # Processing & Generation
+    procesamiento: Optional[ProcesamientoMetadata] = None
+    generacion: Optional[GeneracionMetadata] = None
+
+    # Classification
+    tags: List[str] = Field(default_factory=list)
+    conceptos: List[str] = Field(default_factory=list)
+    relaciones: List[RelacionMetadata] = Field(default_factory=list)
+
+    # Governance
+    revision: RevisionMetadata = Field(default_factory=RevisionMetadata)
+    vigencia: VigenciaMetadata = Field(default_factory=VigenciaMetadata)
+
+    # Integrity
+    hash_cuerpo: Optional[str] = None  # SHA-256 of Markdown body (without frontmatter)
+
+    @field_validator("id")
+    @classmethod
+    def validar_slug(cls, v: str) -> str:
+        if not re.match(_SLUG_PATTERN, v):
+            raise ValueError(
+                "ID must be a valid slug (lowercase, numbers, hyphens)"
+            )
+        return v
+
+    @field_validator("hash_cuerpo")
+    @classmethod
+    def validar_hash(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not re.match(_HASH_PATTERN, v):
+            raise ValueError(
+                f"Invalid hash format: '{v}'. Must be 'sha256:<64 hex chars>'"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def validar_estado_verificado(self):
+        if self.revision.estado == "verificado":
+            if not self.hash_cuerpo:
+                raise ValueError("A verified document must have 'hash_cuerpo'")
+            if not self.revision.hash_aprobado:
+                raise ValueError(
+                    "A verified document must have 'revision.hash_aprobado'"
+                )
+            if not self.revision.aprobado_por:
+                raise ValueError(
+                    "A verified document must have 'revision.aprobado_por'"
+                )
+        return self
+
+    # Helper methods
+    def to_frontmatter(self) -> str:
+        data = self.model_dump(exclude_none=True, mode="json")
+        return (
+            "---\n"
+            + yaml.safe_dump(
+                data, sort_keys=False, allow_unicode=True, default_flow_style=False
+            )
+            + "---\n"
+        )
+
+    def to_markdown(self, cuerpo: str) -> str:
+        return f"{self.to_frontmatter()}\n\n# {self.titulo}\n\n{cuerpo}"
+
+    @staticmethod
+    def generar_id(titulo: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", titulo.lower()).strip("-")[:60].strip("-")
+
+    @staticmethod
+    def calcular_hash(texto: str) -> str:
+        return "sha256:" + hashlib.sha256(texto.strip().encode("utf-8")).hexdigest()
