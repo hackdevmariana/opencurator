@@ -128,15 +128,37 @@ class FuenteItem(BaseModel):
     paginas_citadas: Optional[str] = None
     duracion: Optional[str] = None  # For audio/video
 
+    @field_validator("id")
+    @classmethod
+    def validar_id(cls, v: str) -> str:
+        if not re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", v):
+            raise ValueError("ID must be a valid slug (lowercase, numbers, hyphens)")
+        return v
+
+    @field_validator("hash_original")
+    @classmethod
+    def validar_hash_original(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not re.match(r"^sha256:[a-f0-9]{64}$", v):
+            raise ValueError(f"Invalid hash format: '{v}'. Must be 'sha256:<64 hex chars>'")
+        return v
+
     @field_validator("fecha_publicacion_original", "fecha_publicacion_edicion", mode="before")
     @classmethod
     def validar_fecha_flexible(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
-        patron = r"^\d{4}(?:-\d{2})?(?:-\d{2})?$"
-        if not re.match(patron, str(v)):
-            raise ValueError(f"Invalid date format: '{v}'. Use YYYY, YYYY-MM, or YYYY-MM-DD")
-        return str(v)
+        s = str(v)
+        # Strict format: YYYY, YYYY-MM (01-12) or YYYY-MM-DD (day 01-31)
+        patron = r"^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$"
+        if not re.match(patron, s):
+            raise ValueError(f"Invalid date format: '{s}'. Use YYYY, YYYY-MM, or YYYY-MM-DD")
+        # Reject impossible calendar dates (e.g., 2026-02-31)
+        if len(s) == 10:
+            try:
+                date(int(s[:4]), int(s[5:7]), int(s[8:10]))
+            except ValueError:
+                raise ValueError(f"Invalid calendar date: '{s}'") from None
+        return s
 
     @model_validator(mode="after")
     def validar_por_tipo(self):
@@ -158,6 +180,8 @@ Technical details of document conversion.
 
 ```python
 class ProcesamientoMetadata(BaseModel):
+    model_config = {"extra": "forbid"}
+
     herramienta: HerramientaConversion
     version_herramienta: Optional[str] = None
     fecha_conversion: datetime  # ISO 8601 with timezone
@@ -169,6 +193,8 @@ Traceability of LLM generation.
 
 ```python
 class GeneracionMetadata(BaseModel):
+    model_config = {"extra": "forbid"}
+
     proveedor: Optional[str] = None  # "ollama", "openrouter", "manual"
     modelo: Optional[str] = None
     fecha: Optional[datetime] = None
@@ -185,6 +211,8 @@ Governance and approval state.
 
 ```python
 class RevisionMetadata(BaseModel):
+    model_config = {"extra": "forbid"}
+
     estado: EstadoRevision = "borrador"
     revisado_por: Optional[str] = None
     fecha_revision: Optional[datetime] = None
@@ -192,13 +220,26 @@ class RevisionMetadata(BaseModel):
     fecha_aprobacion: Optional[datetime] = None
     hash_aprobado: Optional[str] = None  # SHA-256 of approved content + metadata
     notas: Optional[str] = None
+
+    @field_validator("hash_aprobado")
+    @classmethod
+    def validar_hash_aprobado(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not re.match(r"^sha256:[a-f0-9]{64}$", v):
+            raise ValueError(f"Invalid hash format: '{v}'. Must be 'sha256:<64 hex chars>'")
+        return v
 ```
+
+**Note:** `hash_aprobado` is validated inside `RevisionMetadata` itself (self-contained
+SHA-256 check). Pydantic v2 `field_validator` does not support dotted paths such as
+`"revision.hash_aprobado"` on the root model.
 
 ### VigenciaMetadata
 Temporal validity state.
 
 ```python
 class VigenciaMetadata(BaseModel):
+    model_config = {"extra": "forbid"}
+
     estado: Literal["vigente", "requiere_revision", "obsoleto"] = "vigente"
     fecha_revision_recomendada: Optional[date] = None
     motivo: Optional[str] = None
@@ -209,6 +250,8 @@ Typed relationships between documents.
 
 ```python
 class RelacionMetadata(BaseModel):
+    model_config = {"extra": "forbid"}
+
     destino: str  # Document ID
     tipo: str  # e.g., "relacionado_con", "parte_de", "contradice"
     estado: Literal["sugerida", "confirmada", "rechazada"] = "sugerida"
@@ -325,12 +368,12 @@ class DocumentoMetadata(BaseModel):
 ## Validation Rules
 
 ### Pydantic Level (Single Document)
-1. Reject unknown fields (`extra="forbid"`) — applies to both `DocumentoMetadata` and `FuenteItem`
-2. IDs must be valid slugs
-3. Hashes must match SHA-256 format
+1. Reject unknown fields (`extra="forbid"`) — applies to every model: `DocumentoMetadata`, `FuenteItem`, `RelacionMetadata`, `RevisionMetadata`, `VigenciaMetadata`, `ProcesamientoMetadata` and `GeneracionMetadata`
+2. IDs must be valid slugs — validated on `DocumentoMetadata.id` and `FuenteItem.id`
+3. Hashes must match SHA-256 format — `hash_original` is validated inside `FuenteItem`; `hash_aprobado` is validated inside `RevisionMetadata`
 4. Verified documents require `hash_cuerpo`, `hash_aprobado`, and `aprobado_por`
 5. FuenteItem fields validated by type (`validar_por_tipo`)
-6. Flexible dates (YYYY, YYYY-MM, YYYY-MM-DD) — validated on `FuenteItem.fecha_publicacion_original` and `fuente.fecha_publicacion_edicion`, which are the models that actually own those fields
+6. Flexible dates (YYYY, YYYY-MM, YYYY-MM-DD) — validated on `FuenteItem.fecha_publicacion_original` and `FuenteItem.fecha_publicacion_edicion`: month 01-12, day 01-31, and complete dates must be real calendar dates
 
 ### Wiki Level (Cross-Document)
 1. All IDs must be unique across the wiki
