@@ -103,6 +103,8 @@ Represents an external bibliographic or documentary source.
 
 ```python
 class FuenteItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
     id: str  # e.g., "fuente-vitoria-001"
     tipo: TipoFuenteItem
     
@@ -125,7 +127,17 @@ class FuenteItem(BaseModel):
     isbn: Optional[str] = None
     paginas_citadas: Optional[str] = None
     duracion: Optional[str] = None  # For audio/video
-    
+
+    @field_validator("fecha_publicacion_original", "fecha_publicacion_edicion", mode="before")
+    @classmethod
+    def validar_fecha_flexible(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        patron = r"^\d{4}(?:-\d{2})?(?:-\d{2})?$"
+        if not re.match(patron, str(v)):
+            raise ValueError(f"Invalid date format: '{v}'. Use YYYY, YYYY-MM, or YYYY-MM-DD")
+        return str(v)
+
     @model_validator(mode="after")
     def validar_por_tipo(self):
         # PDF/audio/video require archivo_original
@@ -282,16 +294,6 @@ class DocumentoMetadata(BaseModel):
             raise ValueError(f"Invalid hash format: '{v}'. Must be 'sha256:<64 hex chars>'")
         return v
     
-    @field_validator("fecha_publicacion_original", "fecha_publicacion_edicion", mode="before")
-    @classmethod
-    def validar_fecha_flexible(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        patron = r"^\d{4}(?:-\d{2})?(?:-\d{2})?$"
-        if not re.match(patron, str(v)):
-            raise ValueError(f"Invalid date format: '{v}'. Use YYYY, YYYY-MM, or YYYY-MM-DD")
-        return str(v)
-    
     @model_validator(mode="after")
     def validar_estado_verificado(self):
         if self.revision.estado == "verificado":
@@ -323,12 +325,12 @@ class DocumentoMetadata(BaseModel):
 ## Validation Rules
 
 ### Pydantic Level (Single Document)
-1. Reject unknown fields (`extra="forbid"`)
+1. Reject unknown fields (`extra="forbid"`) — applies to both `DocumentoMetadata` and `FuenteItem`
 2. IDs must be valid slugs
 3. Hashes must match SHA-256 format
 4. Verified documents require `hash_cuerpo`, `hash_aprobado`, and `aprobado_por`
-5. FuenteItem fields validated by type
-6. Flexible dates (YYYY, YYYY-MM, YYYY-MM-DD)
+5. FuenteItem fields validated by type (`validar_por_tipo`)
+6. Flexible dates (YYYY, YYYY-MM, YYYY-MM-DD) — validated on `FuenteItem.fecha_publicacion_original` and `fuente.fecha_publicacion_edicion`, which are the models that actually own those fields
 
 ### Wiki Level (Cross-Document)
 1. All IDs must be unique across the wiki
