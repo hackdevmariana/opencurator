@@ -108,7 +108,10 @@ def test_init_creates_structure_and_config(runner, proyecto):
         assert (proyecto / carpeta).is_dir()
     config = proyecto / "config.yaml"
     assert config.is_file()
-    assert "provider: ollama" in config.read_text(encoding="utf-8")
+    contenido_config = config.read_text(encoding="utf-8")
+    assert "default_provider: ollama" in contenido_config
+    assert "providers:" in contenido_config
+    assert "qwen2.5:7b" in contenido_config
 
 
 def test_init_twice_fails_without_overwriting_config(runner, proyecto):

@@ -1,23 +1,28 @@
 """LLM provider factory driven by the project configuration.
 
-Spec: openspec/changes/add-cli-layer/specs/llm-providers/spec.md
+Spec: openspec/changes/add-cli-setup/specs/llm-providers/spec.md
 """
-
-from typing import Any, Dict
 
 from core.ingestion.llm_provider import LLMProvider
 from core.llm.ollama import OllamaProvider
 
+from .config import AppConfig
 
-def crear_llm(config: Dict[str, Any]) -> LLMProvider:
-    """Build the configured provider or raise ``ValueError`` if unknown."""
-    llm_cfg = (config or {}).get("llm") or {}
-    proveedor = llm_cfg.get("provider")
+
+def crear_llm(config: AppConfig) -> LLMProvider:
+    """Build the configured provider or raise an actionable ``ValueError``."""
+    proveedor = config.llm.default_provider
+    cfg = config.llm.providers[proveedor]  # validated: exists and is enabled
 
     if proveedor == "ollama":
-        return OllamaProvider(
-            base_url=llm_cfg.get("base_url", "http://localhost:11434"),
-            model=llm_cfg.get("model", "qwen3"),
-        )
+        if not cfg.base_url:
+            raise ValueError(
+                "El provider 'ollama' necesita 'base_url' en config.yaml. "
+                "Ejecuta 'oc setup' para reconfigurarlo."
+            )
+        return OllamaProvider(base_url=cfg.base_url, model=cfg.model)
 
-    raise ValueError(f"Provider de LLM desconocido o no configurado: {proveedor!r}")
+    raise ValueError(
+        f"El provider '{proveedor}' aún no está soportado por OpenCurator. "
+        "Ejecuta 'oc setup' y elige Ollama."
+    )

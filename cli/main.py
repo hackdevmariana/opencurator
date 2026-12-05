@@ -7,12 +7,15 @@ conversion, metadata extraction and assembly to ``core.ingestion``.
 """
 
 import functools
+import shutil
+import subprocess
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 import rich
 import typer
+import yaml
 from pydantic import ValidationError
 from rich.panel import Panel
 from rich.table import Table
@@ -26,7 +29,14 @@ from core.ingestion.converters import convertir_pdf, convertir_url
 from core.ingestion.metadata import extraer_metadatos
 from schemas.documento import DocumentoMetadata
 
-from .config import CONFIG_FILENAME, crear_config, load_config
+from .config import (
+    CONFIG_FILENAME,
+    AppConfig,
+    LLMConfig,
+    ProviderConfig,
+    crear_config,
+    load_config,
+)
 from .llm import crear_llm
 
 INBOX = "00_inbox"
@@ -59,11 +69,12 @@ def _manejar_errores(func: Callable) -> Callable:
     return wrapper
 
 
-def _generacion(config: Dict[str, Any], ahora: datetime) -> Dict[str, Any]:
-    llm_cfg = (config or {}).get("llm") or {}
+def _generacion(config: AppConfig, ahora: datetime) -> Dict[str, Any]:
+    proveedor = config.llm.default_provider
+    cfg = config.llm.providers[proveedor]
     return {
-        "proveedor": llm_cfg.get("provider"),
-        "modelo": llm_cfg.get("model"),
+        "proveedor": proveedor,
+        "modelo": cfg.model,
         "fecha": ahora,
         "prompt_id": "metadata-extractor",
         "prompt_version": "1.0",
@@ -115,6 +126,9 @@ def init(ruta: str = typer.Argument(".", help="Directorio del proyecto")) -> Non
     for carpeta in (INBOX, DOCS, RAW, META):
         rich.print(f"  • {carpeta}/")
     rich.print(f"  • {CONFIG_FILENAME}")
+    rich.print(
+        "[dim]Siguiente paso: ejecuta [bold]oc setup[/bold] para ajustar el LLM.[/dim]"
+    )
 
 
 @ingest_app.command("pdf")
@@ -213,6 +227,123 @@ def validate() -> None:
 
     if con_errores:
         raise typer.Exit(code=1)
+
+
+_MODELOS_RECOMENDADOS = ("qwen2.5", "llama3")
+_BASES_URL = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "openai": "https://api.openai.com/v1",
+}
+
+
+def _modelos_ollama() -> List[str]:
+    """Local model names from ``ollama list``; never raises."""
+    try:
+        resultado = subprocess.run(
+            ["ollama", "list"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    if resultado.returncode != 0:
+        return []
+
+    modelos: List[str] = []
+    for linea in resultado.stdout.splitlines()[1:]:
+        partes = linea.split()
+        if partes:
+            modelos.append(partes[0])
+    return modelos
+
+
+def _modelo_recomendado(modelos: List[str]) -> str | None:
+    for prefijo in _MODELOS_RECOMENDADOS:
+        for modelo in modelos:
+            if prefijo in modelo:
+                return modelo
+    return modelos[0] if modelos else None
+
+
+@app.command("setup")
+@_manejar_errores
+def setup() -> None:
+    """Genera config.yaml eligiendo el provider de LLM interactivamente."""
+    destino = Path(CONFIG_FILENAME)
+    if destino.exists() and not typer.confirm(
+        "config.yaml ya existe. ¿Sobrescribirlo?", default=False
+    ):
+        rich.print("[yellow]Configuración cancelada.[/yellow]")
+        raise typer.Exit(code=0)
+
+    ollama_en_path = shutil.which("ollama") is not None
+    modelos = _modelos_ollama() if ollama_en_path else []
+
+    if ollama_en_path:
+        rich.print("[green]✓[/green] Ollama detectado en el PATH.")
+        if modelos:
+            rich.print("  Modelos locales: " + ", ".join(modelos))
+        usar_ollama = typer.confirm("¿Usar Ollama local?", default=True)
+    else:
+        rich.print(
+            "[yellow]No se detectó Ollama en el PATH.[/yellow] "
+            "Instálalo (https://ollama.com) o usa una API externa."
+        )
+        usar_ollama = typer.confirm(
+            "¿Configurar Ollama de todas formas (p. ej. servidor remoto)?",
+            default=False,
+        )
+
+    if usar_ollama:
+        sugerido = _modelo_recomendado(modelos) or "qwen2.5:7b"
+        modelo = typer.prompt("Modelo", default=sugerido)
+        base_url = typer.prompt("URL de Ollama", default="http://localhost:11434")
+        config = AppConfig(
+            llm=LLMConfig(
+                default_provider="ollama",
+                providers={"ollama": ProviderConfig(model=modelo, base_url=base_url)},
+            )
+        )
+    else:
+        proveedor = typer.prompt(
+            "Proveedor externo (openrouter/openai)", default="openrouter"
+        ).strip().lower()
+        if proveedor not in _BASES_URL:
+            raise ValueError(
+                f"Proveedor externo inválido: '{proveedor}'. "
+                "Elige 'openrouter' u 'openai'."
+            )
+        modelo = typer.prompt("Modelo", default="gpt-4o-mini")
+        base_url = typer.prompt("URL base", default=_BASES_URL[proveedor])
+        api_key_env = typer.prompt(
+            "Variable de entorno con la API key",
+            default=f"{proveedor.upper()}_API_KEY",
+        )
+        config = AppConfig(
+            llm=LLMConfig(
+                default_provider=proveedor,
+                providers={
+                    proveedor: ProviderConfig(
+                        model=modelo, base_url=base_url, api_key_env=api_key_env
+                    )
+                },
+            )
+        )
+
+    destino.write_text(
+        yaml.safe_dump(
+            config.model_dump(mode="json"), sort_keys=False, allow_unicode=True
+        ),
+        encoding="utf-8",
+    )
+    provider = config.llm.providers[config.llm.default_provider]
+    rich.print(
+        f"[green]✓[/green] '{CONFIG_FILENAME}' guardado con provider "
+        f"[bold]{config.llm.default_provider}[/bold] (modelo {provider.model})."
+    )
 
 
 if __name__ == "__main__":
