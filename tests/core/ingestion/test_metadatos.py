@@ -30,7 +30,7 @@ class FakeLLM:
 def test_valid_json_produces_typed_dict():
     llm = FakeLLM(json.dumps(VALIDO))
     resultado = extraer_metadatos("texto de prueba", "pdf", llm)
-    assert resultado == VALIDO
+    assert resultado == {**VALIDO, "autor": None}
     assert isinstance(resultado["titulo"], str)
     assert isinstance(resultado["tags"], list)
     assert isinstance(resultado["resumen"], str)
@@ -70,7 +70,7 @@ def test_extra_keys_are_ignored():
     datos = {**VALIDO, "id": "inyectado", "hash_cuerpo": "sha256:" + "f" * 64}
     llm = FakeLLM(json.dumps(datos))
     resultado = extraer_metadatos("texto", "pdf", llm)
-    assert set(resultado) == {"titulo", "tags", "resumen", "conceptos"}
+    assert set(resultado) == {"titulo", "tags", "resumen", "conceptos", "autor"}
 
 
 def test_invalid_tipo_fuente_raises_before_llm():
@@ -83,7 +83,7 @@ def test_invalid_tipo_fuente_raises_before_llm():
 def test_json_wrapped_in_markdown_fence_is_cleaned():
     envuelto = f"```json\n{json.dumps(VALIDO, ensure_ascii=False)}\n```"
     resultado = extraer_metadatos("texto", "pdf", FakeLLM(envuelto))
-    assert resultado == VALIDO
+    assert resultado == {**VALIDO, "autor": None}
 
 
 def test_json_with_conversational_text_is_cleaned():
@@ -93,7 +93,7 @@ def test_json_with_conversational_text_is_cleaned():
         "Espero que te sea útil."
     )
     resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
-    assert resultado == VALIDO
+    assert resultado == {**VALIDO, "autor": None}
 
 
 def test_invalid_json_error_includes_raw_response_preview():
@@ -121,6 +121,7 @@ def test_json_conversational_with_fence_is_cleaned():
         "tags": [],
         "resumen": "x",
         "conceptos": [],
+        "autor": None,
     }
 
 
@@ -167,3 +168,33 @@ def test_prompt_contains_anti_noise_instruction():
     extraer_metadatos("texto", "pdf", llm)
     assert "Ignora cabeceras" in llm.prompts[0]
     assert "pies de página" in llm.prompts[0]
+
+
+def test_autor_is_extracted():
+    respuesta = json.dumps({**VALIDO, "autor": ["Friedrich A. Hayek"]})
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado["autor"] == ["Friedrich A. Hayek"]
+
+
+def test_missing_autor_yields_none():
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(json.dumps(VALIDO)))
+    assert resultado["autor"] is None
+
+
+def test_autor_string_is_coerced_to_single_element_list():
+    respuesta = json.dumps({**VALIDO, "autor": "Friedrich A. Hayek"})
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado["autor"] == ["Friedrich A. Hayek"]
+
+
+def test_invalid_autor_type_raises():
+    respuesta = json.dumps({**VALIDO, "autor": [1, 2]})
+    with pytest.raises(ValueError, match="autor"):
+        extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+
+
+def test_prompt_requests_autor():
+    llm = FakeLLM(json.dumps(VALIDO))
+    extraer_metadatos("texto", "pdf", llm)
+    assert '"autor"' in llm.prompts[0]
+    assert '"autor": ["Friedrich A. Hayek"]' in llm.prompts[0]

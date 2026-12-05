@@ -343,3 +343,24 @@ def test_generar_id_removes_accents():
     assert DocumentoMetadata.generar_id("Ética y Libertad Económica") == (
         "etica-y-libertad-economica"
     )
+
+
+# --- Requirement: optional autor -------------------------------------------
+
+
+def test_autor_defaults_to_none_and_is_omitted_from_frontmatter():
+    doc = _minima()
+    assert doc.autor is None
+    datos = yaml.safe_load(doc.to_frontmatter().strip("-\n"))
+    assert "autor" not in datos
+
+
+def test_autor_roundtrips_through_frontmatter():
+    doc = _minima(autor=["Friedrich A. Hayek", "Murray N. Rothbard"])
+    leido = DocumentoMetadata.desde_markdown(doc.to_markdown("# Cuerpo"))
+    assert leido.autor == ["Friedrich A. Hayek", "Murray N. Rothbard"]
+
+
+def test_non_list_autor_is_rejected():
+    with pytest.raises(ValidationError):
+        _minima(autor="Friedrich A. Hayek")

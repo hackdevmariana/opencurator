@@ -23,7 +23,9 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         '- "titulo": string con un título descriptivo\n'
         '- "tags": lista de etiquetas cortas (strings)\n'
         '- "resumen": string con un resumen de una o dos frases\n'
-        '- "conceptos": lista de conceptos clave (strings)\n\n'
+        '- "conceptos": lista de conceptos clave (strings)\n'
+        '- "autor": lista con el nombre completo del autor o autores (strings); '
+        "usa [] si no hay autor identificable\n\n"
         f"Tipo de fuente: {tipo_fuente}\n\n"
         f"Texto:\n{texto_crudo}\n\n"
         "IMPORTANTE: Devuelve ÚNICAMENTE un objeto JSON válido. "
@@ -33,6 +35,7 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         "EJEMPLO DE SALIDA REQUERIDA (Devuelve SOLO esto, sin texto adicional):\n"
         "{\n"
         '  "titulo": "Título del documento",\n'
+        '  "autor": ["Friedrich A. Hayek"],\n'
         '  "tags": ["etiqueta1", "etiqueta2"],\n'
         '  "resumen": "Resumen conciso del contenido en 2 o 3 frases.",\n'
         '  "conceptos": ["concepto clave 1", "concepto clave 2"]\n'
@@ -85,8 +88,9 @@ def extraer_metadatos(
 ) -> Dict[str, Any]:
     """Ask the injected LLM for semantic metadata and return the validated dict.
 
-    Only ``titulo``, ``tags``, ``resumen`` and ``conceptos`` are returned; any
-    other key proposed by the model is ignored.
+    ``titulo``, ``tags``, ``resumen`` and ``conceptos`` are required; ``autor``
+    is optional (``None`` when absent, single strings are coerced to a list).
+    Any other key proposed by the model is ignored.
     """
     tipos_validos = get_args(TipoFuenteItem)
     if tipo_fuente not in tipos_validos:
@@ -120,9 +124,17 @@ def extraer_metadatos(
     conceptos = [
         slug for concepto in datos["conceptos"] if (slug := slugificar(concepto))
     ]
+    autores = datos.get("autor")
+    if isinstance(autores, str):
+        autores = [autores]
+    elif autores is not None and not (
+        isinstance(autores, list) and all(isinstance(x, str) for x in autores)
+    ):
+        raise ValueError("'autor' debe ser una lista de strings")
     return {
         "titulo": datos["titulo"],
         "tags": tags,
         "resumen": datos["resumen"],
         "conceptos": conceptos,
+        "autor": autores,
     }

@@ -137,3 +137,19 @@ def test_calcular_hash_archivo_matches_file_bytes(tmp_path):
 
     esperado = "sha256:" + hashlib.sha256(b"contenido binario").hexdigest()
     assert calcular_hash_archivo(str(archivo)) == esperado
+
+
+def test_autor_reaches_document_and_source():
+    metadatos = {**METADATOS, "autor": ["Friedrich A. Hayek"]}
+    doc = _ensamblar(metadatos_propuestos=metadatos)
+    assert doc.autor == ["Friedrich A. Hayek"]
+    assert doc.fuentes[0].autor == ["Friedrich A. Hayek"]
+
+
+def test_existing_source_autor_is_not_overwritten():
+    metadatos = {**METADATOS, "autor": ["Autor Propuesto"]}
+    fuente = {**FUENTE_PDF, "autor": ["Autor Original"]}
+    doc = _ensamblar(metadatos_propuestos=metadatos, fuente_original=fuente)
+    assert doc.autor == ["Autor Propuesto"]
+    assert doc.fuentes[0].autor == ["Autor Original"]
+    assert fuente["autor"] == ["Autor Original"]  # el dict del llamante no se muta

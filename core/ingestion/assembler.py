@@ -43,6 +43,15 @@ def ensamblar_documento(
         datos["id"] = DocumentoMetadata.generar_id(metadatos_propuestos["titulo"])
     if "resumen" in metadatos_propuestos:
         datos["resumen"] = metadatos_propuestos["resumen"]
+
+    autores = metadatos_propuestos.get("autor")
+    if autores:
+        datos["autor"] = autores
+        fuente0 = dict(datos["fuentes"][0])
+        if not fuente0.get("autor"):
+            fuente0["autor"] = autores
+        datos["fuentes"] = [fuente0, *datos["fuentes"][1:]]
+
     if procesamiento is not None:
         datos["procesamiento"] = procesamiento
     if generacion is not None:

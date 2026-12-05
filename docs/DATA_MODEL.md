@@ -310,6 +310,7 @@ class DocumentoMetadata(BaseModel):
     # Classification
     tags: List[str] = Field(default_factory=list)
     resumen: Optional[str] = None  # Semantic summary proposed by the LLM
+    autor: Optional[List[str]] = None  # Authors extracted at document level
     conceptos: List[str] = Field(default_factory=list)
     relaciones: List[RelacionMetadata] = Field(default_factory=list)
     
@@ -428,6 +429,9 @@ tags:
   - historia
   - filosofia-politica
 
+autor:
+  - "Friedrich A. Hayek"
+
 conceptos:
   - derecho-natural
   - escolastica
@@ -495,6 +499,9 @@ generacion:
 tags:
   - derecho-natural
   - escolastica
+
+autor:
+  - "Francisco de Vitoria"
 
 conceptos:
   - ley-natural
