@@ -45,33 +45,62 @@ The function MUST extract the URL content with trafilatura and return
 
 ### Requirement: extraer_metadatos MUST prompt the injected LLM and parse semantic JSON
 `extraer_metadatos(texto_crudo, tipo_fuente, llm)` MUST validate `tipo_fuente`
-against `TipoFuenteItem` before calling the LLM, build a prompt containing both
-inputs, and parse the response as JSON yielding exactly the semantic keys
-`titulo`, `tags`, `resumen`, `conceptos` with their expected types.
+against `TipoFuenteItem` before calling the LLM and build a golden-window prompt:
+the text sent to the model MUST be `texto_crudo[:15000]`. When the text is longer
+than 4000 characters it MUST be presented in two labelled blocks — the first 4000
+characters as the document's beginning (source for título and autor) and the
+remainder up to 15000 as the continuation (source for resumen and conceptos) —
+without duplicating content. Shorter texts MUST be sent as a single block. The
+prompt MUST include an explicit instruction to take the real TÍTULO and AUTOR
+from the beginning and to ignore final sections such as "En la misma colección",
+"Catálogo de la editorial", "Índice" or "Créditos" when determining them. The
+response MUST be parsed as JSON yielding exactly the semantic keys `titulo`,
+`tags`, `resumen`, `conceptos` with their expected types, plus an optional
+`autor` list. A missing `autor` MUST yield `None`; a string `autor` MUST be
+coerced to a single-element list; `tags` and `conceptos` MUST be normalised to
+slugs.
 
 #### Scenario: Fake LLM returning valid JSON produces a typed dict
 - **WHEN** the injected LLM returns valid JSON with the semantic keys
-- **THEN** a dict with `titulo` (str), `tags` (list), `resumen` (str) and `conceptos` (list) is returned
+- **THEN** a dict with `titulo` (str), `tags` (list), `resumen` (str),
+  `conceptos` (list) and `autor` (list or None) is returned
 
-#### Scenario: The prompt contains tipo_fuente and texto_crudo
+#### Scenario: Missing autor yields None
+- **WHEN** the LLM response omits `autor`
+- **THEN** the returned dict has `autor` equal to `None`
+
+#### Scenario: String autor is coerced to a list
+- **WHEN** the LLM response has `"autor": "Friedrich A. Hayek"`
+- **THEN** the returned dict has `autor` equal to `["Friedrich A. Hayek"]`
+
+#### Scenario: The prompt contains tipo_fuente and the text window
 - **WHEN** `extraer_metadatos` is called
-- **THEN** the recorded prompt includes both the `tipo_fuente` value and the raw text
+- **THEN** the recorded prompt includes the `tipo_fuente` value, the beginning of
+  the raw text and a request for the `autor` key
 
-#### Scenario: Invalid JSON raises ValueError
-- **WHEN** the LLM response is not parseable as JSON
-- **THEN** `ValueError` is raised
+#### Scenario: Long text is windowed into labelled blocks
+- **WHEN** `texto_crudo` is longer than 15000 characters
+- **THEN** the prompt contains a labelled beginning block and a labelled
+  continuation block, and does NOT contain any content beyond the first 15000
+  characters
 
-#### Scenario: Missing or wrongly typed semantic keys raise ValueError
-- **WHEN** the parsed JSON lacks a required key or a key has the wrong type
-- **THEN** `ValueError` is raised
+#### Scenario: Short text is not duplicated
+- **WHEN** `texto_crudo` is 4000 characters or fewer
+- **THEN** the prompt contains the text as a single block, not twice
 
-#### Scenario: Extra keys in the LLM JSON are ignored
-- **WHEN** the JSON also contains keys like `id` or `hash_cuerpo`
-- **THEN** only the four semantic keys are returned
+#### Scenario: Anti-distraction instruction is present
+- **WHEN** `extraer_metadatos` is called
+- **THEN** the prompt instructs the model to take the real title and author from
+  the beginning and to ignore final sections such as "En la misma colección"
+
+#### Scenario: A final collection page does not override the cover author
+- **WHEN** the beginning of the text names the real author and a final section
+  names a different one from the publisher's collection
+- **THEN** the extracted `autor` corresponds to the beginning of the text
 
 #### Scenario: Invalid tipo_fuente raises ValueError before calling the LLM
 - **WHEN** `tipo_fuente` is not a valid `TipoFuenteItem` value
-- **THEN** `ValueError` is raised and the injected LLM is never called
+- **THEN** `ValueError` is raised before the LLM is called
 
 ### Requirement: ensamblar_documento MUST compute the fields the LLM must not decide
 `ensamblar_documento` MUST derive `id` with `generar_id(titulo)` and
@@ -79,7 +108,10 @@ inputs, and parse the response as JSON yielding exactly the semantic keys
 `(cuerpo, metadatos_propuestos, fuente_original, tipo_documento="fuente",
 procesamiento=None, generacion=None)`, validate the optional `procesamiento` and
 `generacion` dicts as their schema models, use UTC now for both dates, keep
-governance defaults (`borrador` / `vigente`) and pass `resumen` through.
+governance defaults (`borrador` / `vigente`), and pass `resumen` and `autor`
+through. When `autor` is proposed and the original source has no author, it MUST
+be mirrored into `fuentes[0].autor` without mutating the caller's dict or
+overwriting an existing source author.
 
 #### Scenario: id is derived from the proposed titulo
 - **WHEN** `metadatos_propuestos["titulo"]` is `"La Escuela de Salamanca"`
@@ -112,6 +144,16 @@ governance defaults (`borrador` / `vigente`) and pass `resumen` through.
 #### Scenario: invalid procesamiento dict is rejected
 - **WHEN** `procesamiento` lacks `herramienta` or has an invalid tool name
 - **THEN** `ValidationError` is raised
+
+#### Scenario: Proposed autor reaches the document and its source
+- **WHEN** `metadatos_propuestos` includes `autor` and the original source has no
+  author
+- **THEN** the assembled document and `fuentes[0]` both carry that author list
+
+#### Scenario: Existing source author is not overwritten
+- **WHEN** the original source already has an `autor` list and metadata proposes a
+  different one
+- **THEN** `fuentes[0].autor` keeps the original list
 
 ### Requirement: ensamblar_documento MUST validate fuente_original as FuenteItem
 `fuente_original` MUST be accepted as a plain dict and validated into a
