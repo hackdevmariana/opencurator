@@ -185,6 +185,23 @@ def test_invalid_nested_relation_is_rejected():
         assert allowed in message
 
 
+# --- Requirement: optional resumen field ------------------------------------
+
+
+def test_resumen_defaults_to_none():
+    assert _minima().resumen is None
+
+
+def test_proposed_resumen_is_preserved():
+    doc = _minima(resumen="Análisis del pensamiento de la Escuela de Salamanca.")
+    assert doc.resumen == "Análisis del pensamiento de la Escuela de Salamanca."
+
+
+def test_non_string_resumen_is_rejected():
+    with pytest.raises(ValidationError):
+        _minima(resumen=["no", "es", "un", "string"])
+
+
 # --- Requirement: governance defaults --------------------------------------
 
 
