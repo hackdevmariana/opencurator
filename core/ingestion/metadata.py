@@ -14,8 +14,24 @@ from .llm_provider import LLMProvider
 
 _CLAVES_SEMANTICAS = ("titulo", "tags", "resumen", "conceptos")
 
+_LIMITE_PORTADA = 4000  # Título y autor viven en los primeros caracteres
+_LIMITE_CUERPO = 15000  # Ventana total para resumen y conceptos
 
-def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
+
+def _construir_prompt(
+    texto_portada: str, texto_cuerpo: str, tipo_fuente: str
+) -> str:
+    resto = texto_cuerpo[len(texto_portada) :]
+    if resto:
+        bloques_texto = (
+            "TEXTO — PRINCIPIO DEL DOCUMENTO (para TÍTULO y AUTOR):\n"
+            f"{texto_portada}\n\n"
+            "TEXTO — CONTINUACIÓN (para RESUMEN y CONCEPTOS):\n"
+            f"{resto}"
+        )
+    else:
+        bloques_texto = f"Texto:\n{texto_portada}"
+
     return (
         "Eres un curador de conocimiento. Analiza el siguiente texto extraído de "
         f"una fuente de tipo '{tipo_fuente}' y responde SOLO con un objeto JSON "
@@ -27,7 +43,7 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         '- "autor": lista con el nombre completo del autor o autores (strings); '
         "usa [] si no hay autor identificable\n\n"
         f"Tipo de fuente: {tipo_fuente}\n\n"
-        f"Texto:\n{texto_crudo}\n\n"
+        f"{bloques_texto}\n\n"
         "IMPORTANTE: Devuelve ÚNICAMENTE un objeto JSON válido. "
         "NO incluyas bloques de código markdown (```json), NO incluyas texto "
         "explicativo antes o después. Si no puedes cumplir esto, la función "
@@ -43,7 +59,12 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         "IMPORTANTE: Ignora cabeceras, pies de página, publicidad, menús de "
         "navegación o textos repetitivos de la revista. Céntrate exclusivamente "
         "en el título real y el cuerpo principal del texto para generar el "
-        "resumen y los conceptos."
+        "resumen y los conceptos.\n\n"
+        "El TÍTULO y el AUTOR reales del documento se encuentran al PRINCIPIO "
+        "del texto proporcionado. IGNORA COMPLETAMENTE las secciones finales "
+        "como 'En la misma colección', 'Catálogo de la editorial', 'Índice' o "
+        "'Créditos' para determinar el título y el autor. Usa el resto del texto "
+        "solo para generar el resumen y los conceptos."
     )
 
 
@@ -98,7 +119,9 @@ def extraer_metadatos(
             f"tipo_fuente inválido: '{tipo_fuente}'. Debe ser uno de: {tipos_validos}"
         )
 
-    prompt = _construir_prompt(texto_crudo, tipo_fuente)
+    prompt = _construir_prompt(
+        texto_crudo[:_LIMITE_PORTADA], texto_crudo[:_LIMITE_CUERPO], tipo_fuente
+    )
     respuesta = llm.generar(prompt)
     respuesta_limpia = _limpiar_respuesta(respuesta)
 

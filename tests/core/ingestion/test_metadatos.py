@@ -4,6 +4,7 @@ Spec: openspec/changes/add-ingestion-core/specs/core-ingestion/spec.md
 """
 
 import json
+import re
 
 import pytest
 
@@ -198,3 +199,71 @@ def test_prompt_requests_autor():
     extraer_metadatos("texto", "pdf", llm)
     assert '"autor"' in llm.prompts[0]
     assert '"autor": ["Friedrich A. Hayek"]' in llm.prompts[0]
+
+
+_SEPARADOR = "\n\nTEXTO — CONTINUACIÓN (para RESUMEN y CONCEPTOS):\n"
+
+
+class FakeLLMPorVentana:
+    """Simula un 7B: toma título/autor de la portada si la instrucción existe.
+
+    Si la instrucción anti-distracción falta, se comporta como el modelo del
+    incidente: cae en la página final "En la misma colección".
+    """
+
+    def __init__(self):
+        self.prompts: list[str] = []
+
+    def generar(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        portada = prompt.split(_SEPARADOR, maxsplit=1)[0]
+        if "IGNORA COMPLETAMENTE" in prompt:
+            autor = re.search(r"Autor: (.+)", portada).group(1).strip()
+            titulo = re.search(r"Título: (.+)", portada).group(1).strip()
+        else:
+            autor = re.search(r"En la misma colección: (.+)", prompt).group(1).strip()
+            titulo = "Colección"
+        return json.dumps(
+            {
+                "titulo": titulo,
+                "autor": [autor],
+                "tags": ["socialismo"],
+                "resumen": "Crítica del socialismo.",
+                "conceptos": ["socialismo", "propiedad-privada"],
+            }
+        )
+
+
+def test_golden_window_prefers_portada_over_final_collection_page():
+    principio = "Título: Socialismo\nAutor: Ludwig von Mises\n"
+    distraccion = "\nEn la misma colección: Murray N. Rothbard\n"
+    # La distracción cae dentro de la ventana (15000), el señuelo fuera.
+    texto = (
+        principio
+        + "Palabra de relleno sobre economía y libertad. " * 90
+        + distraccion
+        + "Contenido del libro. " * 600
+        + "\nAUTOR SECRETO: Decoy Author\n"
+    )
+    assert len(texto) > 15000
+    assert texto.index("En la misma colección") < 15000
+    assert texto.index("Decoy Author") > 15000
+
+    llm = FakeLLMPorVentana()
+    resultado = extraer_metadatos(texto, "pdf", llm)
+
+    assert resultado["autor"] == ["Ludwig von Mises"]
+    assert resultado["titulo"] == "Socialismo"
+    prompt = llm.prompts[0]
+    assert "Título: Socialismo" in prompt
+    assert "En la misma colección: Murray N. Rothbard" in prompt
+    assert "IGNORA COMPLETAMENTE" in prompt
+    assert "Decoy Author" not in prompt
+
+
+def test_short_text_is_not_duplicated_in_prompt():
+    texto = "TEXTO_UNICO_DE_PRUEBA " * 100  # < 4000: un único bloque
+    llm = FakeLLM(json.dumps(VALIDO))
+    extraer_metadatos(texto, "pdf", llm)
+    assert llm.prompts[0].count("TEXTO_UNICO_DE_PRUEBA") == 100
+    assert "TEXTO — PRINCIPIO DEL DOCUMENTO" not in llm.prompts[0]
