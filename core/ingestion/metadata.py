@@ -4,6 +4,7 @@ Spec: openspec/changes/add-ingestion-core/specs/core-ingestion/spec.md
 """
 
 import json
+import re
 from typing import Any, Dict, get_args
 
 from schemas.enums import TipoFuenteItem
@@ -23,8 +24,44 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         '- "resumen": string con un resumen de una o dos frases\n'
         '- "conceptos": lista de conceptos clave (strings)\n\n'
         f"Tipo de fuente: {tipo_fuente}\n\n"
-        f"Texto:\n{texto_crudo}"
+        f"Texto:\n{texto_crudo}\n\n"
+        "IMPORTANTE: Devuelve ÚNICAMENTE un objeto JSON válido. "
+        "NO incluyas bloques de código markdown (```json), NO incluyas texto "
+        "explicativo antes o después. Si no puedes cumplir esto, la función "
+        "fallará.\n\n"
+        "EJEMPLO DE SALIDA REQUERIDA (Devuelve SOLO esto, sin texto adicional):\n"
+        "{\n"
+        '  "titulo": "Título del documento",\n'
+        '  "tags": ["etiqueta1", "etiqueta2"],\n'
+        '  "resumen": "Resumen conciso del contenido en 2 o 3 frases.",\n'
+        '  "conceptos": ["concepto clave 1", "concepto clave 2"]\n'
+        "}"
     )
+
+
+def _limpiar_respuesta(respuesta: str) -> str:
+    """Extract the JSON object from an LLM response that may add noise."""
+    # 1. Explicit ```json ... ``` block (braces inside strings are safe: the
+    #    non-greedy group must end right before the closing fence).
+    bloque = re.search(r"```json\s*(\{.*?\})\s*```", respuesta, re.DOTALL)
+    if bloque:
+        return bloque.group(1)
+
+    # 2. Remove any residual fence or conversational opening/closing text.
+    sin_fences = re.sub(r"^.*?```json\s*", "", respuesta, flags=re.DOTALL)
+    sin_fences = re.sub(r"\s*```.*$", "", sin_fences, flags=re.DOTALL).strip()
+
+    # 3. Only accept the whole cleaned response when it is a single JSON object,
+    #    so stray braces in prose are not captured.
+    completo = re.search(r"^\s*\{.*\}\s*$", sin_fences, re.DOTALL)
+    if completo:
+        return completo.group(0).strip()
+
+    # 4. Last resort: from the first '{' to the last '}'.
+    coincidencia = re.search(r"\{.*\}", sin_fences, re.DOTALL)
+    if coincidencia:
+        return coincidencia.group(0)
+    return sin_fences
 
 
 def _validar_tipos(datos: Dict[str, Any]) -> None:
@@ -54,11 +91,14 @@ def extraer_metadatos(
 
     prompt = _construir_prompt(texto_crudo, tipo_fuente)
     respuesta = llm.generar(prompt)
+    respuesta_limpia = _limpiar_respuesta(respuesta)
 
     try:
-        datos = json.loads(respuesta)
+        datos = json.loads(respuesta_limpia)
     except (json.JSONDecodeError, TypeError) as exc:
-        raise ValueError(f"La respuesta del LLM no es JSON válido: {exc}") from exc
+        raise ValueError(
+            f"JSON inválido tras limpieza. Respuesta cruda: {str(respuesta)[:300]}"
+        ) from exc
 
     if not isinstance(datos, dict):
         raise ValueError("La respuesta del LLM debe ser un objeto JSON")
@@ -66,7 +106,8 @@ def extraer_metadatos(
     faltantes = [clave for clave in _CLAVES_SEMANTICAS if clave not in datos]
     if faltantes:
         raise ValueError(
-            f"Faltan claves semánticas en la respuesta del LLM: {faltantes}"
+            f"Faltan claves semánticas en la respuesta del LLM: {faltantes}. "
+            f"Respuesta limpia recibida: {respuesta_limpia[:500]}..."
         )
 
     _validar_tipos(datos)

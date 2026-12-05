@@ -33,6 +33,7 @@ class OllamaProvider:
             "model": self.model,
             "prompt": prompt,
             "stream": False,
+            "format": "json",
         }
         url = f"{self.base_url}/api/generate"
 

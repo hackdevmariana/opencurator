@@ -78,3 +78,71 @@ def test_invalid_tipo_fuente_raises_before_llm():
     with pytest.raises(ValueError):
         extraer_metadatos("texto", "tipo-invalido", llm)
     assert llm.prompts == []
+
+
+def test_json_wrapped_in_markdown_fence_is_cleaned():
+    envuelto = f"```json\n{json.dumps(VALIDO, ensure_ascii=False)}\n```"
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(envuelto))
+    assert resultado == VALIDO
+
+
+def test_json_with_conversational_text_is_cleaned():
+    respuesta = (
+        "Claro, aquí tienes el resultado:\n"
+        f"{json.dumps(VALIDO, ensure_ascii=False)}\n"
+        "Espero que te sea útil."
+    )
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado == VALIDO
+
+
+def test_invalid_json_error_includes_raw_response_preview():
+    respuesta = "respuesta rota del modelo que no contiene JSON"
+    with pytest.raises(ValueError, match="Respuesta cruda"):
+        extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+
+
+def test_prompt_forbids_markdown_fences_and_extra_text():
+    llm = FakeLLM(json.dumps(VALIDO))
+    extraer_metadatos("texto", "pdf", llm)
+    assert "ÚNICAMENTE" in llm.prompts[0]
+    assert "```json" in llm.prompts[0]
+
+
+def test_json_conversational_with_fence_is_cleaned():
+    respuesta = (
+        "Aquí tienes tu JSON:\n"
+        '```json\n{"titulo": "test", "tags": [], "resumen": "x", '
+        '"conceptos": []}\n```'
+    )
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado == {
+        "titulo": "test",
+        "tags": [],
+        "resumen": "x",
+        "conceptos": [],
+    }
+
+
+def test_missing_keys_error_shows_cleaned_response():
+    respuesta = '{"foo": "bar", "baz": 1}'
+    with pytest.raises(ValueError, match="Respuesta limpia recibida"):
+        extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+
+
+def test_fenced_json_wins_over_stray_braces_in_prose():
+    respuesta = (
+        "El documento menciona {cosas} y {más cosas}.\n"
+        '```json\n{"titulo": "test", "tags": ["a"], "resumen": "x", '
+        '"conceptos": []}\n```\n'
+        "Fin del texto con otra llave {suelta}."
+    )
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado["titulo"] == "test"
+
+
+def test_prompt_contains_few_shot_example():
+    llm = FakeLLM(json.dumps(VALIDO))
+    extraer_metadatos("texto", "pdf", llm)
+    assert "EJEMPLO DE SALIDA REQUERIDA" in llm.prompts[0]
+    assert '"titulo": "Título del documento"' in llm.prompts[0]

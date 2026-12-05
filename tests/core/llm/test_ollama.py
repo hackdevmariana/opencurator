@@ -36,7 +36,12 @@ def test_generar_returns_response_field_and_sends_expected_payload():
 
     assert _provider(handler).generar("hola") == "texto generado"
     assert capturado["url"] == "http://localhost:11434/api/generate"
-    assert capturado["payload"] == {"model": "qwen3", "prompt": "hola", "stream": False}
+    assert capturado["payload"] == {
+        "model": "qwen3",
+        "prompt": "hola",
+        "stream": False,
+        "format": "json",
+    }
 
 
 def test_generar_connection_error_raises_value_error():
