@@ -36,6 +36,7 @@ DocumentoMetadata (root)
 │
 ├── Classification
 │   ├── tags[] (controlled vocabulary)
+│   ├── resumen (optional semantic summary)
 │   ├── conceptos[]
 │   └── relaciones[] (list of RelacionMetadata)
 │
@@ -308,6 +309,7 @@ class DocumentoMetadata(BaseModel):
     
     # Classification
     tags: List[str] = Field(default_factory=list)
+    resumen: Optional[str] = None  # Semantic summary proposed by the LLM
     conceptos: List[str] = Field(default_factory=list)
     relaciones: List[RelacionMetadata] = Field(default_factory=list)
     

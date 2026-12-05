@@ -3,9 +3,10 @@
 Spec: openspec/changes/add-ingestion-core/specs/core-ingestion/spec.md
 """
 
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from schemas.documento import DocumentoMetadata
 from schemas.enums import TipoDocumento
@@ -16,11 +17,15 @@ def ensamblar_documento(
     metadatos_propuestos: Dict[str, Any],
     fuente_original: Dict[str, Any],
     tipo_documento: TipoDocumento = "fuente",
+    procesamiento: Optional[Dict[str, Any]] = None,
+    generacion: Optional[Dict[str, Any]] = None,
 ) -> DocumentoMetadata:
     """Combine the converted body with proposed metadata and validate it.
 
     Technical fields (``id``, ``hash_cuerpo``, dates) are computed by code and
-    any value proposed by the LLM for them is ignored.
+    any value proposed by the LLM for them is ignored. The optional
+    ``procesamiento`` and ``generacion`` dicts are inserted as-is so Pydantic
+    validates them into their schema models.
     """
     ahora = datetime.now(timezone.utc)
     datos: Dict[str, Any] = {
@@ -38,8 +43,18 @@ def ensamblar_documento(
         datos["id"] = DocumentoMetadata.generar_id(metadatos_propuestos["titulo"])
     if "resumen" in metadatos_propuestos:
         datos["resumen"] = metadatos_propuestos["resumen"]
+    if procesamiento is not None:
+        datos["procesamiento"] = procesamiento
+    if generacion is not None:
+        datos["generacion"] = generacion
 
     return DocumentoMetadata(**datos)
+
+
+def calcular_hash_archivo(ruta: str) -> str:
+    """Return the ``sha256:<hex>`` hash of a file's raw bytes."""
+    digest = hashlib.sha256(Path(ruta).read_bytes()).hexdigest()
+    return f"sha256:{digest}"
 
 
 def guardar_crudo(texto_crudo: str, directorio: str) -> str:

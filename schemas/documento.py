@@ -134,6 +134,37 @@ class DocumentoMetadata(BaseModel):
     def to_markdown(self, cuerpo: str) -> str:
         return f"{self.to_frontmatter()}\n\n# {self.titulo}\n\n{cuerpo}"
 
+    @classmethod
+    def desde_markdown(cls, texto: str) -> "DocumentoMetadata":
+        """Parse a Markdown document's YAML frontmatter into the root model.
+
+        Missing frontmatter or invalid YAML raise ``ValueError``; field-level
+        problems surface as Pydantic ``ValidationError``.
+        """
+        lineas = texto.splitlines()
+        if not lineas or lineas[0].strip() != "---":
+            raise ValueError("El documento no tiene frontmatter (---)")
+
+        try:
+            fin = next(
+                indice
+                for indice, linea in enumerate(lineas[1:], start=1)
+                if linea.strip() == "---"
+            )
+        except StopIteration:
+            raise ValueError("El frontmatter no tiene cierre (---)") from None
+
+        bloque = "\n".join(lineas[1:fin])
+        try:
+            datos = yaml.safe_load(bloque)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"El frontmatter no es YAML válido: {exc}") from exc
+
+        if not isinstance(datos, dict):
+            raise ValueError("El frontmatter debe ser un objeto YAML")
+
+        return cls.model_validate(datos)
+
     @staticmethod
     def generar_id(titulo: str) -> str:
         return re.sub(r"[^a-z0-9]+", "-", titulo.lower()).strip("-")[:60].strip("-")

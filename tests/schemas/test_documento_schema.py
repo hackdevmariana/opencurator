@@ -306,3 +306,33 @@ def test_markdown_roundtrips_through_frontmatter():
     assert reconstruido.hash_cuerpo == doc.hash_cuerpo
     assert reconstruido.tags == doc.tags
     assert reconstruido.fuentes[0].id == doc.fuentes[0].id
+
+
+# --- Requirement: desde_markdown -------------------------------------------
+
+
+def test_desde_markdown_roundtrips_through_frontmatter():
+    doc = _minima(hash_cuerpo=VALID_HASH, tags=["historia"])
+    markdown = doc.to_markdown("Cuerpo del documento.")
+
+    reconstruido = DocumentoMetadata.desde_markdown(markdown)
+
+    assert reconstruido.id == doc.id
+    assert reconstruido.titulo == doc.titulo
+    assert reconstruido.tipo == doc.tipo
+    assert reconstruido.revision.estado == doc.revision.estado
+    assert reconstruido.vigencia.estado == doc.vigencia.estado
+    assert reconstruido.hash_cuerpo == doc.hash_cuerpo
+    assert reconstruido.tags == doc.tags
+    assert reconstruido.fuentes[0].id == doc.fuentes[0].id
+
+
+def test_desde_markdown_without_frontmatter_raises():
+    with pytest.raises(ValueError):
+        DocumentoMetadata.desde_markdown("# Solo cuerpo\n\nSin frontmatter.")
+
+
+def test_desde_markdown_with_invalid_yaml_raises():
+    texto = "---\ntitulo: [sin cerrar\n---\n\n# Cuerpo\n"
+    with pytest.raises(ValueError):
+        DocumentoMetadata.desde_markdown(texto)

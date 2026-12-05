@@ -3,6 +3,7 @@
 Spec: openspec/changes/add-ingestion-core/specs/core-ingestion/spec.md
 """
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -98,3 +99,41 @@ def test_resumen_is_passed_through():
 def test_tipo_documento_is_configurable():
     assert _ensamblar(tipo_documento="sintesis").tipo == "sintesis"
     assert _ensamblar().tipo == "fuente"
+
+
+# --- Requirement: procesamiento / generacion (add-cli-layer) ----------------
+
+PROCESAMIENTO = {
+    "herramienta": "markitdown",
+    "fecha_conversion": datetime.now(timezone.utc),
+}
+GENERACION = {
+    "proveedor": "ollama",
+    "modelo": "qwen3",
+    "prompt_id": "metadata-extractor",
+}
+
+
+def test_procesamiento_and_generacion_are_preserved():
+    doc = _ensamblar(procesamiento=dict(PROCESAMIENTO), generacion=dict(GENERACION))
+
+    assert doc.procesamiento is not None
+    assert doc.procesamiento.herramienta == "markitdown"
+    assert doc.generacion is not None
+    assert doc.generacion.proveedor == "ollama"
+    assert doc.generacion.modelo == "qwen3"
+
+
+def test_invalid_procesamiento_is_rejected():
+    with pytest.raises(ValidationError):
+        _ensamblar(procesamiento={"herramienta": "desconocida", "fecha_conversion": datetime.now(timezone.utc)})
+
+
+def test_calcular_hash_archivo_matches_file_bytes(tmp_path):
+    from core.ingestion.assembler import calcular_hash_archivo
+
+    archivo = tmp_path / "datos.pdf"
+    archivo.write_bytes(b"contenido binario")
+
+    esperado = "sha256:" + hashlib.sha256(b"contenido binario").hexdigest()
+    assert calcular_hash_archivo(str(archivo)) == esperado
