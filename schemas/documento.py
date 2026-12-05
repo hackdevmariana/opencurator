@@ -6,6 +6,7 @@ Normative reference: docs/DATA_MODEL.md (Root Model: DocumentoMetadata)
 
 import hashlib
 import re
+import unicodedata
 from datetime import datetime
 from typing import List, Optional
 
@@ -20,6 +21,16 @@ from .revision import RevisionMetadata, VigenciaMetadata
 
 _SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 _HASH_PATTERN = r"^sha256:[a-f0-9]{64}$"
+
+
+def slugificar(texto: str) -> str:
+    """Return a consistent slug: lowercase, no accents, separators as '-'."""
+    sin_tildes = "".join(
+        caracter
+        for caracter in unicodedata.normalize("NFD", texto.lower())
+        if unicodedata.category(caracter) != "Mn"
+    )
+    return re.sub(r"[^a-z0-9]+", "-", sin_tildes).strip("-")
 
 
 class DependenciaDocumento(BaseModel):
@@ -167,7 +178,7 @@ class DocumentoMetadata(BaseModel):
 
     @staticmethod
     def generar_id(titulo: str) -> str:
-        return re.sub(r"[^a-z0-9]+", "-", titulo.lower()).strip("-")[:60].strip("-")
+        return slugificar(titulo)[:60].strip("-")
 
     @staticmethod
     def calcular_hash(texto: str) -> str:

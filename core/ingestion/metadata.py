@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Dict, get_args
 
+from schemas.documento import slugificar
 from schemas.enums import TipoFuenteItem
 
 from .llm_provider import LLMProvider
@@ -35,7 +36,11 @@ def _construir_prompt(texto_crudo: str, tipo_fuente: str) -> str:
         '  "tags": ["etiqueta1", "etiqueta2"],\n'
         '  "resumen": "Resumen conciso del contenido en 2 o 3 frases.",\n'
         '  "conceptos": ["concepto clave 1", "concepto clave 2"]\n'
-        "}"
+        "}\n\n"
+        "IMPORTANTE: Ignora cabeceras, pies de página, publicidad, menús de "
+        "navegación o textos repetitivos de la revista. Céntrate exclusivamente "
+        "en el título real y el cuerpo principal del texto para generar el "
+        "resumen y los conceptos."
     )
 
 
@@ -111,4 +116,13 @@ def extraer_metadatos(
         )
 
     _validar_tipos(datos)
-    return {clave: datos[clave] for clave in _CLAVES_SEMANTICAS}
+    tags = [slug for tag in datos["tags"] if (slug := slugificar(tag))]
+    conceptos = [
+        slug for concepto in datos["conceptos"] if (slug := slugificar(concepto))
+    ]
+    return {
+        "titulo": datos["titulo"],
+        "tags": tags,
+        "resumen": datos["resumen"],
+        "conceptos": conceptos,
+    }

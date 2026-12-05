@@ -146,3 +146,24 @@ def test_prompt_contains_few_shot_example():
     extraer_metadatos("texto", "pdf", llm)
     assert "EJEMPLO DE SALIDA REQUERIDA" in llm.prompts[0]
     assert '"titulo": "Título del documento"' in llm.prompts[0]
+
+
+def test_tags_and_concepts_are_slugified():
+    respuesta = json.dumps(
+        {
+            "titulo": "Anarcocapitalismo",
+            "tags": ["Libertad Económica", "ANARCO-capitalismo"],
+            "resumen": "Resumen.",
+            "conceptos": ["Ética Aplicada", "???"],
+        }
+    )
+    resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
+    assert resultado["tags"] == ["libertad-economica", "anarco-capitalismo"]
+    assert resultado["conceptos"] == ["etica-aplicada"]
+
+
+def test_prompt_contains_anti_noise_instruction():
+    llm = FakeLLM(json.dumps(VALIDO))
+    extraer_metadatos("texto", "pdf", llm)
+    assert "Ignora cabeceras" in llm.prompts[0]
+    assert "pies de página" in llm.prompts[0]

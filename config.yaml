@@ -1,0 +1,8 @@
+version: "1.0"
+llm:
+  default_provider: ollama
+  providers:
+    ollama:
+      enabled: true
+      model: qwen2.5:7b
+      base_url: http://localhost:11434

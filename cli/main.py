@@ -19,6 +19,10 @@ import yaml
 from pydantic import ValidationError
 from rich.panel import Panel
 from rich.table import Table
+import warnings
+from urllib3.exceptions import DependencyWarning
+
+warnings.filterwarnings("ignore", category=DependencyWarning)
 
 from core.ingestion.assembler import (
     calcular_hash_archivo,
@@ -131,15 +135,12 @@ def init(ruta: str = typer.Argument(".", help="Directorio del proyecto")) -> Non
     )
 
 
-@ingest_app.command("pdf")
-@_manejar_errores
-def ingest_pdf(ruta: str = typer.Argument(..., help="Ruta al archivo PDF")) -> None:
-    """Convierte un PDF, extrae metadatos y guarda el documento en 00_inbox/."""
+def _procesar_pdf(
+    ruta: str, config: AppConfig, llm: Any
+) -> tuple[DocumentoMetadata, Path, str]:
+    """Run the full PDF pipeline for one file and return (doc, destino, hash)."""
     cuerpo, crudo = convertir_pdf(ruta)
     hash_crudo = guardar_crudo(crudo, RAW)
-
-    config = load_config()
-    llm = crear_llm(config)
     metadatos = extraer_metadatos(crudo, "pdf", llm)
 
     ahora = datetime.now(timezone.utc)
@@ -157,18 +158,15 @@ def ingest_pdf(ruta: str = typer.Argument(..., help="Ruta al archivo PDF")) -> N
         generacion=_generacion(config, ahora),
     )
     destino = _escribir_documento(doc, cuerpo)
-    _mostrar_resumen(doc, destino, hash_crudo)
+    return doc, destino, hash_crudo
 
 
-@ingest_app.command("url")
-@_manejar_errores
-def ingest_url(url: str = typer.Argument(..., help="URL a ingerir")) -> None:
-    """Extrae una URL, extrae metadatos y guarda el documento en 00_inbox/."""
+def _procesar_url(
+    url: str, config: AppConfig, llm: Any
+) -> tuple[DocumentoMetadata, Path, str]:
+    """Run the full URL pipeline for one URL and return (doc, destino, hash)."""
     cuerpo, crudo = convertir_url(url)
     hash_crudo = guardar_crudo(crudo, RAW)
-
-    config = load_config()
-    llm = crear_llm(config)
     metadatos = extraer_metadatos(crudo, "url", llm)
 
     ahora = datetime.now(timezone.utc)
@@ -186,7 +184,179 @@ def ingest_url(url: str = typer.Argument(..., help="URL a ingerir")) -> None:
         generacion=_generacion(config, ahora),
     )
     destino = _escribir_documento(doc, cuerpo)
+    return doc, destino, hash_crudo
+
+
+def _ejecutar_lote(
+    pares: List[tuple],
+    procesar: Callable[..., tuple],
+    config: AppConfig,
+    llm: Any,
+    titulo: str,
+) -> None:
+    """Process ``(etiqueta, valor)`` pairs, rendering progress and a final table.
+
+    One element failing does not abort the batch: the error is shown in its row
+    and the command exits with code 1 if anything failed.
+    """
+    resultados: List[tuple] = []
+    ingestados = 0
+    con_errores = 0
+
+    for etiqueta, valor in pares:
+        rich.print(f"[dim]• Procesando {etiqueta}…[/dim]")
+        try:
+            doc, _, _ = procesar(valor, config, llm)
+        except Exception as exc:  # lote: un fallo no debe abortar el resto
+            con_errores += 1
+            mensaje = " ".join(str(exc).split())
+            resultados.append((etiqueta, "-", "-", f"[red]error[/red]: {mensaje}"))
+        else:
+            ingestados += 1
+            resultados.append(
+                (etiqueta, doc.id, doc.titulo, "[green]✓ ingerido[/green]")
+            )
+
+    tabla = Table(title=titulo)
+    tabla.add_column("Origen")
+    tabla.add_column("ID")
+    tabla.add_column("Título")
+    tabla.add_column("Estado")
+    for fila in resultados:
+        tabla.add_row(*fila)
+    rich.print(tabla)
+    rich.print(
+        f"Ingeridos: [bold]{ingestados}[/bold] · Con errores: [bold]{con_errores}[/bold]"
+    )
+
+    if con_errores:
+        raise typer.Exit(code=1)
+
+
+def _urls_desde_txt(ruta: Path) -> List[str]:
+    """Read one URL per line, ignoring blank lines and ``#`` comments."""
+    urls: List[str] = []
+    for linea in ruta.read_text(encoding="utf-8").splitlines():
+        url = linea.strip()
+        if url and not url.startswith("#"):
+            urls.append(url)
+    return urls
+
+
+@ingest_app.command("pdf")
+@_manejar_errores
+def ingest_pdf(
+    ruta: str = typer.Argument(..., help="Archivo PDF o directorio con PDFs")
+) -> None:
+    """Convierte PDF(s), extrae metadatos y guarda los documentos en 00_inbox/."""
+    archivo = Path(ruta)
+
+    if not archivo.is_dir():
+        if not archivo.is_file():
+            raise FileNotFoundError(f"No existe el archivo: {ruta}")
+        config = load_config()
+        llm = crear_llm(config)
+        doc, destino, hash_crudo = _procesar_pdf(ruta, config, llm)
+        _mostrar_resumen(doc, destino, hash_crudo)
+        return
+
+    pdfs = sorted(archivo.glob("*.pdf"))
+    if not pdfs:
+        raise ValueError(f"No se encontraron archivos .pdf en '{ruta}'")
+
+    config = load_config()
+    llm = crear_llm(config)
+    _ejecutar_lote(
+        [(pdf.name, str(pdf)) for pdf in pdfs],
+        _procesar_pdf,
+        config,
+        llm,
+        titulo="Ingesta por lote",
+    )
+
+
+@ingest_app.command("url")
+@_manejar_errores
+def ingest_url(
+    ruta: str = typer.Argument(..., help="URL o archivo .txt con una URL por línea")
+) -> None:
+    """Extrae URL(s), extrae metadatos y guarda los documentos en 00_inbox/."""
+    es_url = ruta.startswith(("http://", "https://"))
+
+    if not es_url and ruta.lower().endswith(".txt"):
+        archivo = Path(ruta)
+        if not archivo.is_file():
+            raise FileNotFoundError(f"No existe el archivo: {ruta}")
+        urls = _urls_desde_txt(archivo)
+        if not urls:
+            raise ValueError(f"El archivo '{ruta}' no contiene URLs")
+
+        config = load_config()
+        llm = crear_llm(config)
+        _ejecutar_lote(
+            [(url, url) for url in urls],
+            _procesar_url,
+            config,
+            llm,
+            titulo="Ingesta por lote",
+        )
+        return
+
+    if Path(ruta).is_dir():
+        raise ValueError(
+            f"'{ruta}' es un directorio. Para ingerir varias URLs pasa un archivo "
+            ".txt con una URL por línea."
+        )
+
+    config = load_config()
+    llm = crear_llm(config)
+    doc, destino, hash_crudo = _procesar_url(ruta, config, llm)
     _mostrar_resumen(doc, destino, hash_crudo)
+
+
+generate_app = typer.Typer(help="Generar artefactos curados en _meta/")
+app.add_typer(generate_app, name="generate")
+
+
+def _documentos_del_proyecto() -> List[Path]:
+    """Markdown files in 00_inbox/ and 10_docs/, or an actionable error."""
+    directorios = [Path(INBOX), Path(DOCS)]
+    if not any(directorio.is_dir() for directorio in directorios):
+        raise FileNotFoundError(
+            "No se encontraron '00_inbox/' ni '10_docs/'. Ejecuta 'oc init' primero."
+        )
+    return [
+        archivo
+        for directorio in directorios
+        if directorio.is_dir()
+        for archivo in sorted(directorio.glob("*.md"))
+    ]
+
+
+@generate_app.command("glossary")
+@_manejar_errores
+def generate_glossary() -> None:
+    """Genera _meta/glosario.md a partir de 00_inbox/ y 10_docs/ (próximamente)."""
+    documentos = _documentos_del_proyecto()
+    rich.print(
+        "[yellow]Próximamente:[/yellow] se generará '_meta/glosario.md' a partir "
+        f"de {len(documentos)} documentos (00_inbox/, 10_docs/)."
+    )
+
+
+@generate_app.command("profile")
+@_manejar_errores
+def generate_profile(
+    nombre_entidad: str = typer.Argument(..., help="Nombre de la entidad a perfilar")
+) -> None:
+    """Busca menciones de la entidad y propone un perfil (próximamente)."""
+    _documentos_del_proyecto()
+    slug = DocumentoMetadata.generar_id(nombre_entidad)
+    rich.print(
+        f"[yellow]Próximamente:[/yellow] se buscarán menciones de "
+        f"'{nombre_entidad}' en 00_inbox/ y 10_docs/ y se propondrá el perfil "
+        f"'_meta/perfiles/{slug}.md'."
+    )
 
 
 @app.command("validate")

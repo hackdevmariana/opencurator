@@ -336,3 +336,10 @@ def test_desde_markdown_with_invalid_yaml_raises():
     texto = "---\ntitulo: [sin cerrar\n---\n\n# Cuerpo\n"
     with pytest.raises(ValueError):
         DocumentoMetadata.desde_markdown(texto)
+
+
+def test_generar_id_removes_accents():
+    assert DocumentoMetadata.generar_id("Notificación Inicial") == "notificacion-inicial"
+    assert DocumentoMetadata.generar_id("Ética y Libertad Económica") == (
+        "etica-y-libertad-economica"
+    )
