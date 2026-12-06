@@ -19,6 +19,13 @@ import yaml
 from pydantic import ValidationError
 from rich.markup import escape
 from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+)
 from rich.table import Table
 import warnings
 from urllib3.exceptions import DependencyWarning
@@ -32,6 +39,11 @@ from core.ingestion.assembler import (
 )
 from core.ingestion.converters import convertir_pdf, convertir_url
 from core.ingestion.metadata import extraer_metadatos
+from core.generation.glossary import (
+    agrupar_conceptos,
+    generar_definiciones,
+    renderizar_markdown,
+)
 from schemas.documento import DocumentoMetadata
 
 from .config import (
@@ -338,12 +350,80 @@ def _documentos_del_proyecto() -> List[Path]:
 @generate_app.command("glossary")
 @_manejar_errores
 def generate_glossary() -> None:
-    """Genera _meta/glosario.md a partir de 00_inbox/ y 10_docs/ (próximamente)."""
+    """Genera _meta/glosario.md con definiciones y referencias a los documentos."""
     documentos = _documentos_del_proyecto()
-    rich.print(
-        "[yellow]Próximamente:[/yellow] se generará '_meta/glosario.md' a partir "
-        f"de {len(documentos)} documentos (00_inbox/, 10_docs/)."
+    if not documentos:
+        rich.print(
+            "[yellow]No hay documentos en '00_inbox/' ni '10_docs/'.[/yellow] "
+            "No se generó el glosario."
+        )
+        raise typer.Exit(code=0)
+
+    parseados: List[tuple] = []
+    invalidos = 0
+    for archivo in documentos:
+        try:
+            doc = DocumentoMetadata.desde_markdown(
+                archivo.read_text(encoding="utf-8")
+            )
+        except (ValueError, ValidationError) as exc:
+            invalidos += 1
+            detalle = " ".join(str(exc).split())
+            rich.print(f"[yellow]Omitido:[/yellow] {archivo} ({detalle})")
+        else:
+            parseados.append((doc, archivo))
+
+    if not parseados:
+        rich.print(
+            "[yellow]Ningún documento válido.[/yellow] No se generó el glosario."
+        )
+        raise typer.Exit(code=0)
+
+    config = load_config()
+    llm = crear_llm(config)
+
+    entradas = agrupar_conceptos(parseados)
+    if not entradas:
+        rich.print(
+            "[yellow]Los documentos no declaran conceptos.[/yellow] "
+            "No se generó el glosario."
+        )
+        raise typer.Exit(code=0)
+
+    columnas = Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
     )
+    fallos: List[str] = []
+    with columnas as progreso:
+        tarea = progreso.add_task("Generando definiciones", total=len(entradas))
+
+        def _avanzar(termino: str, ok: bool) -> None:
+            progreso.update(tarea, advance=1)
+
+        fallos.extend(generar_definiciones(entradas, llm, on_progress=_avanzar))
+
+    destino = Path(META) / "glosario.md"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    generado_en = datetime.now(timezone.utc)
+    destino.write_text(
+        renderizar_markdown(entradas, generado_en, base=destino.parent),
+        encoding="utf-8",
+    )
+
+    if invalidos:
+        rich.print(f"[yellow]Documentos omitidos:[/yellow] {invalidos}")
+    rich.print(
+        f"Glosario: [bold]{len(entradas)}[/bold] términos · "
+        f"{len(parseados)} documentos · {destino}"
+    )
+    if fallos:
+        rich.print(f"[yellow]Definiciones fallidas:[/yellow] {len(fallos)}")
+        for fallo in fallos:
+            rich.print(f"[yellow]-[/yellow] {fallo}")
+        raise typer.Exit(code=1)
 
 
 @generate_app.command("profile")

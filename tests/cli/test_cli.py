@@ -431,7 +431,7 @@ def test_help_lists_generate(runner):
     assert "generate" in resultado.output
 
 
-def test_generate_glossary_stub(runner, proyecto):
+def test_generate_glossary_without_concepts_exits_0(runner, proyecto):
     _init(runner)
     _escribir(proyecto / "00_inbox", _documento("Documento uno"))
     _escribir(proyecto / "10_docs", _documento("Documento dos"))
@@ -439,8 +439,8 @@ def test_generate_glossary_stub(runner, proyecto):
     resultado = runner.invoke(app, ["generate", "glossary"])
 
     assert resultado.exit_code == 0
-    assert "glosario.md" in resultado.output
-    assert "2 documentos" in resultado.output
+    assert "no declaran conceptos" in resultado.output
+    assert not (proyecto / "_meta" / "glosario.md").exists()
 
 
 def test_generate_glossary_without_project_exits_2(runner, proyecto):
