@@ -198,7 +198,19 @@ trimmed lowercase form belongs to a blacklist of generic titles (such as
 MUST combine the
 metadata works (base, `origen: metadatos`) with the LLM works (`origen: ia`)
 without duplicating any work, comparing by slug key and keeping the metadata
-entry on collision. Any final section content containing CJK characters MUST be
+entry on collision. After that merge, when the works list has at least 5
+entries, a single LLM call MUST detect titles that are translations of the same
+book and MUST keep one entry per group, preferring the entry with
+`origen: metadatos` and otherwise the first entry in the original order while
+preserving that order. The deduplication prompt MUST list every work numbered,
+MUST request `{"duplicados": [["título1", "título2"], ...]}` (or
+`{"duplicados": []}` when there are none) and MUST respond only in Spanish.
+Duplicate pairs MUST be compared by slug (case- and accent-insensitive), MUST
+be treated transitively, and pairs whose titles are absent from the list MUST
+be ignored. With fewer than 5 works no deduplication call MUST be made. A
+deduplication failure (LLM error or invalid JSON) MUST keep the works unchanged,
+MUST surface a non-fatal warning to the user, and MUST NOT change the exit code.
+Any final section content containing CJK characters MUST be
 rejected as a section failure, except for metadata works. An LLM failure for one
 section MUST NOT abort the profile: that section MUST be rendered with the
 placeholder `_(no disponible)_` and the failure reported; if the works call
@@ -254,6 +266,27 @@ fails, the metadata works MUST still be rendered.
 #### Scenario: LLM and metadata works are merged without duplicates
 - **WHEN** the metadata already contains a work that the LLM also returns
 - **THEN** the work appears once, marked `origen: metadatos`
+
+#### Scenario: translations of the same book are collapsed
+- **WHEN** the merged works list has at least 5 entries that include "LA ÉTICA
+  DE LA LIBERTAD" and "The Ethics of Liberty", and the LLM reports them as
+  duplicates
+- **THEN** only one of the two remains in the works section and the order of
+  the remaining entries is preserved
+
+#### Scenario: fewer than five works skip the LLM call
+- **WHEN** the merged works list has 4 or fewer entries
+- **THEN** no deduplication LLM call is made and the list is returned unchanged
+
+#### Scenario: metadata wins over the LLM translation
+- **WHEN** a duplicate pair contains a work with `origen: metadatos` and another
+  with `origen: ia`
+- **THEN** the entry with `origen: metadatos` is kept
+
+#### Scenario: a deduplication failure keeps the works
+- **WHEN** the deduplication call raises an error or returns invalid JSON
+- **THEN** the works list is left unchanged, a yellow warning is shown and the
+  exit code is not affected
 
 ### Requirement: the profile Markdown MUST use the agreed format
 `_meta/perfiles/<slug>.md` MUST start with a YAML frontmatter block delimited by
