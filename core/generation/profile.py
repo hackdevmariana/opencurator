@@ -85,6 +85,38 @@ def _normalizar(texto: str) -> str:
     return " ".join(sin_tildes.split())
 
 
+#: Name particles that never distinguish one author from another.
+PARTICULAS = {"von", "de", "del", "la", "el", "y", "van", "der", "los", "las"}
+
+
+def _normalizar_autor(nombre: str) -> str:
+    """Normalize a person name for matching (never for display).
+
+    Lowercases, strips diacritics, drops middle initials/particles and
+    collapses whitespace, so "Murray N. Rothbard" and "Murray Rothbard"
+    compare equal, as do "Ludwig von Mises" and "Ludwig Mises".
+    """
+    if not nombre:
+        return ""
+    n = unicodedata.normalize("NFKD", nombre.lower())
+    n = n.encode("ASCII", "ignore").decode("utf-8")
+    n = re.sub(r"\b[a-z]\.(?=\s|$)|\b[a-z]\b", " ", n)
+    n = " ".join(word for word in n.split() if word not in PARTICULAS)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def _tokens_autor(normalizado: str) -> set[str]:
+    """Name tokens of an already normalized author name."""
+    return {token for token in re.split(r"[\s-]+", normalizado) if token}
+
+
+def _coincide_autor(entidad_norm: str, autor_norm: str) -> bool:
+    """True when every entity token appears in the author name."""
+    entidad = _tokens_autor(entidad_norm)
+    autor = _tokens_autor(autor_norm)
+    return bool(entidad) and entidad <= autor
+
+
 def _es_titulo_valido(titulo: Optional[str]) -> bool:
     """True when ``titulo`` can be a work title (not a generic container)."""
     if not titulo or len(titulo) < 5:
@@ -99,22 +131,25 @@ def extraer_obras_de_metadatos(
 
     A document's own title counts when the entity appears in its ``autor``; a
     cited source's title counts when the entity appears in the source's
-    ``autor``. Generic container titles are discarded.
+    ``autor``. Names are compared ignoring diacritics, middle initials and
+    particles; generic container titles are discarded.
     """
-    entidad_norm = _normalizar(entidad)
+    entidad_norm = _normalizar_autor(entidad)
     if not entidad_norm:
         return []
 
     obras: set[str] = set()
     for doc in documentos:
         if doc.autor and any(
-            entidad_norm in _normalizar(autor) for autor in doc.autor
+            _coincide_autor(entidad_norm, _normalizar_autor(autor))
+            for autor in doc.autor
         ):
             if _es_titulo_valido(doc.titulo):
                 obras.add(doc.titulo)
         for fuente in doc.fuentes:
             if fuente.autor and any(
-                entidad_norm in _normalizar(autor) for autor in fuente.autor
+                _coincide_autor(entidad_norm, _normalizar_autor(autor))
+                for autor in fuente.autor
             ):
                 if _es_titulo_valido(fuente.titulo):
                     obras.add(fuente.titulo)
@@ -142,13 +177,26 @@ def combinar_obras(
     return combinadas
 
 
+_HUECO_AUTOR = (
+    r"(?:[\s-]+(?:(?:[a-z]\.?|"
+    + "|".join(sorted(PARTICULAS))
+    + r")[\s-]+)*)"
+)
+
+
 def _compilar_patron(entidad: str) -> Optional[Pattern[str]]:
-    """Word-boundary pattern for the normalized entity, or None if empty."""
-    normalizada = _normalizar(entidad)
-    if not normalizada:
+    """Word-boundary pattern tolerant to initials, particles and hyphens.
+
+    "Murray Rothbard" matches "Murray N. Rothbard", "Ludwig Mises" matches
+    "Ludwig von Mises" and hyphens/spaces are interchangeable between tokens.
+    """
+    normalizada = _normalizar_autor(entidad)
+    tokens = [
+        re.escape(token) for token in re.split(r"[\s-]+", normalizada) if token
+    ]
+    if not tokens:
         return None
-    tokens = [re.escape(token) for token in normalizada.split()]
-    return re.compile(r"(?<!\w)" + r"\s+".join(tokens) + r"(?!\w)")
+    return re.compile(r"(?<!\w)" + _HUECO_AUTOR.join(tokens) + r"(?!\w)")
 
 
 def _leer_cuerpo(ruta: Path) -> str:
@@ -195,8 +243,9 @@ def buscar_menciones(
 ) -> List[Mencion]:
     """Find and group entity mentions per document.
 
-    Matching is case- and accent-insensitive with word boundaries, and covers
-    the frontmatter fields and the body. Results are sorted by mention count
+    Matching is case- and accent-insensitive with word boundaries and tolerant
+    to middle initials, particles ("von", "de") and hyphens, and covers the
+    frontmatter fields and the body. Results are sorted by mention count
     (descending) and then by title.
     """
     patron = _compilar_patron(entidad)

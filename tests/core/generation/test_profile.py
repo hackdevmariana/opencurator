@@ -17,6 +17,7 @@ from core.generation.profile import (
     _es_titulo_valido,
     _limpiar_lista,
     _limpiar_texto,
+    _normalizar_autor,
     buscar_menciones,
     combinar_obras,
     construir_contexto,
@@ -449,3 +450,78 @@ def test_frontmatter_marca_obras_de_metadatos_y_de_ia(tmp_path):
         {"titulo": "La Acción Humana", "origen": "metadatos"},
         {"titulo": "Socialismo", "origen": "ia"},
     ]
+
+
+# --- Normalización de autores y matching tolerante --------------------------
+
+
+def test_normalizar_autor_iguala_iniciales_y_particulas():
+    assert _normalizar_autor("Murray N. Rothbard") == "murray rothbard"
+    assert _normalizar_autor("Murray Rothbard") == "murray rothbard"
+    assert _normalizar_autor("Ludwig von Mises") == "ludwig mises"
+    assert _normalizar_autor("Ludwig Mises") == "ludwig mises"
+    assert _normalizar_autor("Friedrich A. Hayek") == "friedrich hayek"
+    assert _normalizar_autor("Jesús Huerta de Soto") == "jesus huerta soto"
+    assert _normalizar_autor("Jesus Huerta Soto") == "jesus huerta soto"
+
+
+def test_normalizar_autor_no_altera_el_nombre_mostrado():
+    nombre = "Murray N. Rothbard"
+    _normalizar_autor(nombre)
+    assert nombre == "Murray N. Rothbard"
+
+
+def test_extraer_obras_encuentra_autor_con_iniciales_o_sin_ellas(tmp_path):
+    completo, _ = _doc(
+        tmp_path, "a.md", "La Acción Humana", autor=["Murray N. Rothbard"]
+    )
+    sin_inicial, _ = _doc(
+        tmp_path, "b.md", "El hombre y el Estado", autor=["Murray Rothbard"]
+    )
+
+    assert extraer_obras_de_metadatos("Murray Rothbard", [completo]) == [
+        "La Acción Humana"
+    ]
+    assert extraer_obras_de_metadatos("Murray N. Rothbard", [sin_inicial]) == [
+        "El hombre y el Estado"
+    ]
+
+
+def test_extraer_obras_encuentra_autor_con_particulas_y_apellido(tmp_path):
+    doc, _ = _doc(tmp_path, "a.md", "La Acción Humana", autor=["Ludwig von Mises"])
+
+    assert extraer_obras_de_metadatos("Ludwig Mises", [doc]) == ["La Acción Humana"]
+    assert extraer_obras_de_metadatos("Ludwig von Mises", [doc]) == [
+        "La Acción Humana"
+    ]
+    assert extraer_obras_de_metadatos("Mises", [doc]) == ["La Acción Humana"]
+
+
+def test_extraer_obras_ignora_autores_distintos(tmp_path):
+    doc, _ = _doc(tmp_path, "a.md", "La Acción Humana", autor=["Friedrich A. Hayek"])
+
+    assert extraer_obras_de_metadatos("Murray Rothbard", [doc]) == []
+
+
+def test_menciones_encuentran_iniciales_y_particulas(tmp_path):
+    con_inicial = _doc(
+        tmp_path, "a.md", "Documento A", autor=["Murray N. Rothbard"]
+    )
+    con_particula = _doc(
+        tmp_path,
+        "b.md",
+        "Documento B",
+        cuerpo="Ludwig von Mises escribió esto.",
+    )
+
+    por_titulo = {m.titulo: m for m in buscar_menciones("Murray Rothbard", [con_inicial])}
+    assert por_titulo["Documento A"].conteo == 1
+    assert len(buscar_menciones("Ludwig Mises", [con_particula])) == 1
+
+
+def test_menciones_toleran_guiones_equivalentes_a_espacios(tmp_path):
+    doc = _doc(
+        tmp_path, "a.md", "Documento A", cuerpo="Hans-Hermann Hoppe expuso su tesis."
+    )
+
+    assert len(buscar_menciones("Hans Hermann Hoppe", [doc])) == 1
