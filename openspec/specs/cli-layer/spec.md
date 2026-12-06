@@ -198,9 +198,13 @@ argument MUST be rejected with a message telling the user to pass a `.txt` file.
 ### Requirement: the CLI MUST expose a generate command group
 The application MUST expose a `generate` command group with `glossary` and
 `profile <nombre_entidad>` subcommands. Both MUST validate that the project
-exists and print an actionable message describing the artifact they will produce
-(`_meta/glosario.md` and `_meta/perfiles/<slug>.md` respectively). Generation
-logic MUST live in `core/` in a future change; the CLI MUST NOT embed it.
+exists. `generate glossary` MUST read the Markdown documents in `00_inbox/` and
+`10_docs/`, delegate glossary construction to `core.generation` with the
+configured LLM, write the result to `_meta/glosario.md` (overwriting it), and
+show progress while definitions are generated. Generation logic MUST live in
+`core/`; the CLI MUST NOT embed it. `profile` MUST remain a stub that prints an
+actionable message describing the artifact it will produce
+(`_meta/perfiles/<slug>.md`).
 
 #### Scenario: generate is listed in help
 - **WHEN** the application runs with `--help`
@@ -210,10 +214,15 @@ logic MUST live in `core/` in a future change; the CLI MUST NOT embed it.
 - **WHEN** `generate glossary` runs without `00_inbox/` or `10_docs/`
 - **THEN** a red error tells the user to run `init` and the exit code is 2
 
-#### Scenario: glossary stub describes its artifact
-- **WHEN** `generate glossary` runs in an initialized project
-- **THEN** the output mentions `_meta/glosario.md` and the number of documents it
-  will consider, and the exit code is 0
+#### Scenario: glossary writes the artifact
+- **WHEN** `generate glossary` runs in an initialized project with documents
+- **THEN** `_meta/glosario.md` is written, a summary reports the number of terms
+  and documents, and the exit code is 0
+
+#### Scenario: glossary continues when a definition fails
+- **WHEN** the LLM fails for one term while generating the glossary
+- **THEN** `_meta/glosario.md` is still written with a placeholder for that term,
+  the failure is reported, and the exit code is 1
 
 #### Scenario: profile stub echoes the entity and slug
 - **WHEN** `generate profile "Universidad de Salamanca"` runs in an initialized
@@ -232,4 +241,76 @@ importing the ingestion stack.
 #### Scenario: importing the CLI emits no SOCKS warning
 - **WHEN** the CLI module is imported with default warning settings
 - **THEN** neither `SOCKS` nor `DependencyWarning` appears in the emitted output
+
+### Requirement: the CLI MUST expose a rename command
+The CLI MUST expose `oc rename <ruta>`, which cleans filenames in three steps:
+(1) remove the dangerous characters `()[]{}\/#?*:'"<>|`, (2) replace each space
+with an underscore, and (3) strip leading and trailing underscores and hyphens
+from the file stem, preserving the extension via `os.path.splitext`. Accents
+(á, é, í, ó, ú, ñ) and letter case MUST be preserved. Spaces MUST NOT be
+collapsed: two spaces MUST yield two underscores. YAML files MUST never be
+renamed.
+
+#### Scenario: a single file is renamed
+- **WHEN** `oc rename --yes "archivo (1).pdf"` is run
+- **THEN** the file is renamed to `archivo_1.pdf` and a table with the old and
+  the new name is displayed
+
+#### Scenario: accents and case are preserved
+- **WHEN** `oc rename --yes "Socialismo cálculo económico.pdf"` is run
+- **THEN** the file is renamed to `Socialismo_cálculo_económico.pdf`
+
+#### Scenario: multiple spaces are not collapsed
+- **WHEN** `oc rename --yes "archivo  nombre.pdf"` is run
+- **THEN** the file is renamed to `archivo__nombre.pdf`
+
+#### Scenario: leading and trailing hyphens are removed from the stem
+- **WHEN** `oc rename --yes "---archivo---.pdf"` is run
+- **THEN** the file is renamed to `archivo.pdf`
+
+#### Scenario: a directory renames only PDF files
+- **WHEN** `oc rename --yes <dir>` is run on a directory containing PDF, Markdown
+  and YAML files
+- **THEN** only the PDF files are renamed and every other file is left untouched
+
+#### Scenario: --all renames every file except YAML and dotfiles
+- **WHEN** `oc rename --all --yes <dir>` is run
+- **THEN** non-dotfiles of any extension are renamed except `.yaml`/`.yml`, and
+  hidden (dot) files are skipped
+
+#### Scenario: colliding names get numeric suffixes
+- **WHEN** two input files would map to the same target name, or the target name
+  already exists on disk and is not a file being renamed in the same batch
+- **THEN** the command appends `-1`, `-2`, … before the extension
+  (`fichero-1.pdf`, `fichero-2.pdf`, …), never overwrites a file, and shows the
+  actual before/after names in the table
+
+#### Scenario: --dry-run shows the plan without changing files
+- **WHEN** `oc rename --dry-run <ruta>` is run
+- **THEN** the before/after table is displayed and no file on disk is modified
+
+#### Scenario: confirmation is required without --yes
+- **WHEN** `oc rename <ruta>` is run without `--yes` and without `--dry-run`
+- **THEN** a confirmation prompt is shown and declining leaves the files
+  untouched
+
+#### Scenario: files whose names are already clean are reported as unchanged
+- **WHEN** no transformation changes the name of a file
+- **THEN** the file is not renamed and it is counted as "sin cambios" in the
+  summary
+
+#### Scenario: a missing path exits 2
+- **WHEN** `oc rename no-existe/` is run
+- **THEN** a red error message is shown without a traceback and the exit code
+  is 2
+
+### Requirement: rename MUST not rename YAML files
+The `rename` command MUST never modify `.yaml` or `.yml` files: in directory
+mode they are skipped, and a single YAML file argument MUST be rejected with an
+error.
+
+#### Scenario: a single YAML file is rejected
+- **WHEN** `oc rename config.yaml` is run
+- **THEN** an error explains that YAML files must be renamed manually before
+  ingesting and the exit code is 2
 
