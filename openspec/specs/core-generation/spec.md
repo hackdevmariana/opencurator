@@ -140,8 +140,12 @@ be reported as a failure. No third attempt is made.
 for the entity name in both frontmatter (titulo, autor, tags, conceptos,
 resumen and fuentes titles) and the document body, using case- and
 accent-insensitive matching with word boundaries ("Luis" MUST NOT match
-"Luisa"). Mentions MUST be grouped per document with a count and up to 2 excerpt
-snippets of the surrounding text.
+"Luisa"). Matching MUST also ignore middle initials and common name particles
+("von", "de", "del", "la", "el", "y", "van", "der", "los", "las"), so "Murray
+Rothbard" MUST find "Murray N. Rothbard" and "Ludwig Mises" MUST find "Ludwig
+von Mises", and hyphens and whitespace between name tokens MUST be equivalent.
+Mentions MUST be grouped per document with a count and up to 2 excerpt snippets
+of the surrounding text.
 
 #### Scenario: mentions in metadata and body are grouped per document
 - **WHEN** the entity appears in one document's body and another document's
@@ -155,6 +159,12 @@ snippets of the surrounding text.
 #### Scenario: accents and case do not hide a mention
 - **WHEN** the entity is "Mises" and the body writes "MISES" or the entity is
   "cálculo económico" and the body writes "Calculo Economico"
+- **THEN** the mention is detected
+
+#### Scenario: initials and particles do not hide a mention
+- **WHEN** the entity is "Murray Rothbard" and a document lists "Murray N.
+  Rothbard" in `autor`, or the entity is "Ludwig Mises" and the body writes
+  "Ludwig von Mises"
 - **THEN** the mention is detected
 
 ### Requirement: the profile MUST be rendered from LLM sections and references
@@ -175,8 +185,12 @@ three independent calls; in quick mode a single call MUST produce all three
 sections with the same exhaustiveness instructions. `extraer_obras_de_metadatos`
 MUST collect deterministic works from the metadata: the `titulo` of every
 document where the entity appears in `autor` and the `titulo` of every `fuente`
-whose `autor` includes the entity, ignoring null titles and matching with
-accent- and case-insensitive normalization. It MUST ALSO discard generic
+whose `autor` includes the entity, ignoring null titles. Author matching MUST
+normalize both sides by lowercasing, stripping diacritics, dropping middle
+initials and common particles, and MUST accept an author when the entity's
+normalized name tokens are a subset of the author's tokens, so "Murray N.
+Rothbard" matches "Murray Rothbard" and "Ludwig von Mises" matches "Ludwig
+Mises" and "Mises". It MUST ALSO discard generic
 container titles: a title that is null, shorter than 5 characters, or whose
 trimmed lowercase form belongs to a blacklist of generic titles (such as
 `Título del documento`, `Introducción`, `Prefacio`, `Prólogo`, `Sin título`,
@@ -225,6 +239,12 @@ fails, the metadata works MUST still be rendered.
   `autor`
 - **THEN** that document or source title is returned by
   `extraer_obras_de_metadatos`
+
+#### Scenario: author variants are matched in metadata works
+- **WHEN** the entity is "Murray N. Rothbard" and a document lists "Murray
+  Rothbard" in `autor`, or the entity is "Ludwig Mises" and a document lists
+  "Ludwig von Mises"
+- **THEN** that document's title is returned by `extraer_obras_de_metadatos`
 
 #### Scenario: generic titles are not works
 - **WHEN** a document whose `titulo` is `Título del documento` lists the entity
