@@ -204,10 +204,12 @@ configured LLM, write the result to `_meta/glosario.md` (overwriting it), and
 show progress while definitions are generated. `generate profile` MUST search
 the entity's mentions in the same documents, delegate profile construction to
 `core.generation`, write the result to `_meta/perfiles/<slug>.md` (overwriting
-it) and show progress while its sections are generated. When no document
-mentions the entity, `generate profile` MUST fail with a clear, actionable
-error and exit code 2 without writing an artifact. Generation logic MUST live in
-`core/`; the CLI MUST NOT embed it.
+it) and show progress while its sections are generated. `generate profile` MUST
+accept a `--quick` flag that requests a single LLM call for all three sections,
+intended for entities with 1-2 mentions. When no document mentions the entity,
+`generate profile` MUST fail with a clear, actionable error and exit code 2
+without writing an artifact. Generation logic MUST live in `core/`; the CLI MUST
+NOT embed it.
 
 #### Scenario: generate is listed in help
 - **WHEN** the application runs with `--help`
@@ -232,6 +234,12 @@ error and exit code 2 without writing an artifact. Generation logic MUST live in
   where the entity appears in documents
 - **THEN** `_meta/perfiles/ludwig-von-mises.md` is written, a summary reports the
   number of mentions and documents, and the exit code is 0
+
+#### Scenario: profile quick mode uses one LLM call
+- **WHEN** `generate profile "Ludwig von Mises" --quick` runs with matching
+  documents
+- **THEN** exactly one LLM call is made, the artifact is written and the exit
+  code is 0
 
 #### Scenario: profile fails clearly when the entity is absent
 - **WHEN** `generate profile "Entidad Inexistente"` runs and no document
