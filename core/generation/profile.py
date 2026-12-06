@@ -25,13 +25,31 @@ from core.generation.glossary import (
     truncar_contexto,
 )
 from core.ingestion.llm_provider import LLMProvider
-from schemas.documento import DocumentoMetadata
+from schemas.documento import DocumentoMetadata, slugificar
 
 PLACEHOLDER = "_(no disponible)_"
 SIN_OBRAS = "_(ninguna mencionada en la base de conocimiento)_"
+LIMITE_CONTEXTO_PERFIL = 3000
+
+#: Titles that describe a container, not a work, so they never become "obras".
+TITULOS_GENERICOS = {
+    "título del documento",
+    "titulo del documento",
+    "introducción",
+    "introduccion",
+    "prefacio",
+    "prólogo",
+    "prologo",
+    "sin título",
+    "untitled",
+    "documento",
+    "archivo",
+}
 
 #: Section key -> (Markdown heading, prompt builder)
 SECCIONES = ("resumen", "ideas", "obras")
+
+Secciones = Dict[str, Union[str, List[str], List[Dict[str, str]], None]]
 
 TITULOS_SECCION = {
     "resumen": "## Resumen",
@@ -65,6 +83,63 @@ def _normalizar(texto: str) -> str:
         if unicodedata.category(caracter) != "Mn"
     )
     return " ".join(sin_tildes.split())
+
+
+def _es_titulo_valido(titulo: Optional[str]) -> bool:
+    """True when ``titulo`` can be a work title (not a generic container)."""
+    if not titulo or len(titulo) < 5:
+        return False
+    return titulo.lower().strip() not in TITULOS_GENERICOS
+
+
+def extraer_obras_de_metadatos(
+    entidad: str, documentos: List[DocumentoMetadata]
+) -> List[str]:
+    """Deterministic works of ``entidad`` declared in the document metadata.
+
+    A document's own title counts when the entity appears in its ``autor``; a
+    cited source's title counts when the entity appears in the source's
+    ``autor``. Generic container titles are discarded.
+    """
+    entidad_norm = _normalizar(entidad)
+    if not entidad_norm:
+        return []
+
+    obras: set[str] = set()
+    for doc in documentos:
+        if doc.autor and any(
+            entidad_norm in _normalizar(autor) for autor in doc.autor
+        ):
+            if _es_titulo_valido(doc.titulo):
+                obras.add(doc.titulo)
+        for fuente in doc.fuentes:
+            if fuente.autor and any(
+                entidad_norm in _normalizar(autor) for autor in fuente.autor
+            ):
+                if _es_titulo_valido(fuente.titulo):
+                    obras.add(fuente.titulo)
+    return sorted(obras)
+
+
+def combinar_obras(
+    obras_metadatos: List[str], obras_llm: List[str]
+) -> List[Dict[str, str]]:
+    """Merge metadata works (base) with LLM works, without duplicates.
+
+    Duplicates are detected by slug key; on collision the metadata entry wins.
+    """
+    combinadas: List[Dict[str, str]] = []
+    vistas: set[str] = set()
+    for titulo, origen in (
+        *((titulo, "metadatos") for titulo in obras_metadatos),
+        *((titulo, "ia") for titulo in obras_llm),
+    ):
+        clave = slugificar(titulo)
+        if not clave or clave in vistas:
+            continue
+        vistas.add(clave)
+        combinadas.append({"titulo": titulo, "origen": origen})
+    return combinadas
 
 
 def _compilar_patron(entidad: str) -> Optional[Pattern[str]]:
@@ -166,14 +241,19 @@ def construir_contexto(menciones: List[Mencion]) -> str:
 
 
 def prompt_resumen(entidad: str, contexto: str) -> str:
-    """Prompt for a 2-3 sentence biographical/introductory summary."""
+    """Prompt for a 4-5 sentence biographical/intellectual summary."""
     return (
-        "Eres un curador de conocimiento. Redacta la introducción de un perfil.\n"
+        "Eres un curador de conocimiento. Redacta la introducción de un perfil: "
+        f"un resumen biográfico/intelectual de {entidad} basado ÚNICAMENTE en "
+        "las menciones encontradas en los documentos.\n"
         f'Entidad: "{entidad}"\n\n'
         "Contexto (documentos donde aparece):\n"
         f"{contexto}\n\n"
+        "Incluye SIEMPRE que esté disponible: años de vida, nacionalidad, "
+        "escuela de pensamiento, rol principal (economista, filósofo, etc.) y "
+        "obras principales mencionadas. Mínimo 4-5 frases. "
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
-        '{"resumen": "2 o 3 frases en texto plano"}. Sin claves adicionales, '
+        '{"resumen": "4 o 5 frases en texto plano"}. Sin claves adicionales, '
         "sin listas y sin inventar datos ausentes del contexto. "
         "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
         "circunstancia."
@@ -181,13 +261,17 @@ def prompt_resumen(entidad: str, contexto: str) -> str:
 
 
 def prompt_ideas(entidad: str, contexto: str) -> str:
-    """Prompt for the key ideas / main contributions bullet list."""
+    """Prompt for the exhaustive key ideas / main contributions list."""
     return (
-        "Eres un curador de conocimiento. Enumera las ideas clave o "
-        "contribuciones principales de la entidad según el contexto.\n"
+        "Eres un curador de conocimiento. Extrae TODAS las ideas clave, "
+        f"teorías, conceptos o contribuciones de {entidad} mencionadas en los "
+        "documentos.\n"
         f'Entidad: "{entidad}"\n\n'
         "Contexto (documentos donde aparece):\n"
         f"{contexto}\n\n"
+        "Usa bullets ESPECÍFICOS, no genéricos. Ejemplo: en lugar de \"ética de "
+        "la libertad\", usa \"axioma de no agresión como fundamento ético\". "
+        "Mínimo 5-7 bullets. "
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
         '{"ideas": ["idea clave 1", "idea clave 2"]}. Cada idea, una frase '
         "breve en texto plano; sin claves adicionales. No inventes ideas "
@@ -197,14 +281,18 @@ def prompt_ideas(entidad: str, contexto: str) -> str:
 
 
 def prompt_obras(entidad: str, contexto: str) -> str:
-    """Prompt for the works mentioned in the knowledge base."""
+    """Prompt for every work of the entity mentioned in the knowledge base."""
     return (
-        "Eres un curador de conocimiento. Enumera las obras (libros, "
-        "artículos, ensayos u otras publicaciones) de la entidad mencionadas "
-        "en el contexto.\n"
+        "Eres un curador de conocimiento. Lista TODAS las obras (libros, "
+        f"artículos, ensayos u otras publicaciones) de {entidad} que aparezcan "
+        "mencionadas en los documentos.\n"
         f'Entidad: "{entidad}"\n\n'
         "Contexto (documentos donde aparece):\n"
         f"{contexto}\n\n"
+        "Incluye el título completo tal como aparece. Si una obra aparece "
+        "múltiples veces, inclúyela solo una vez. Si no estás seguro de si es "
+        "una obra de la entidad o de otro autor, inclúyela con la nota "
+        '"(¿autoría incierta?)". '
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
         '{"obras": ["título 1", "título 2"]}. Sin claves adicionales. Si el '
         'contexto no menciona ninguna obra, responde {"obras": []}. '
@@ -217,12 +305,19 @@ def prompt_perfil_completo(entidad: str, contexto: str) -> str:
     """Quick-mode prompt: all three sections in a single JSON answer."""
     return (
         "Eres un curador de conocimiento. Redacta un perfil rápido con el "
-        "resumen, las ideas clave y las obras de la entidad según el contexto.\n"
+        "resumen, las ideas clave y las obras de la entidad según el "
+        "contexto.\n"
         f'Entidad: "{entidad}"\n\n'
         "Contexto (documentos donde aparece):\n"
         f"{contexto}\n\n"
+        "El resumen debe ser biográfico/intelectual, de 4-5 frases, e incluir "
+        "años de vida, nacionalidad, escuela de pensamiento, rol principal y "
+        "obras cuando estén disponibles. Extrae TODAS las ideas clave con "
+        "bullets ESPECÍFICOS (mínimo 5-7). Lista TODAS las obras con el título "
+        "completo, cada una una sola vez, y añade la nota \"(¿autoría "
+        "incierta?)\" si dudas de la autoría. "
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
-        '{"resumen": "2 o 3 frases", "ideas": ["idea 1", "idea 2"], '
+        '{"resumen": "4 o 5 frases", "ideas": ["idea 1", "idea 2"], '
         '"obras": ["título 1"]}. Si no hay obras responde "obras": []. '
         "Sin claves adicionales y sin inventar datos ausentes del contexto. "
         "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
@@ -335,9 +430,9 @@ def _generar_rapido(
     contexto: str,
     llm: LLMProvider,
     on_progress: Optional[Callable[[str, bool], None]],
-) -> tuple[Dict[str, Union[str, List[str], None]], List[str]]:
+) -> tuple[Secciones, List[str]]:
     """Quick mode: one LLM call producing all three sections."""
-    secciones: Dict[str, Union[str, List[str], None]] = {clave: None for clave in SECCIONES}
+    secciones: Secciones = {clave: None for clave in SECCIONES}
     fallos: List[str] = []
     try:
         respuesta = llm.generar(prompt_perfil_completo(entidad, contexto))
@@ -360,25 +455,44 @@ def _generar_rapido(
     return secciones, fallos
 
 
+def _aplicar_obras_metadatos(
+    secciones: Secciones,
+    obras_metadatos: Optional[List[str]],
+) -> None:
+    """Merge deterministic metadata works into the ``obras`` section."""
+    llm_obras = secciones.get("obras")
+    titulos_llm = (
+        [str(item) for item in llm_obras] if isinstance(llm_obras, list) else []
+    )
+    combinadas = combinar_obras(list(obras_metadatos or []), titulos_llm)
+    if combinadas:
+        secciones["obras"] = combinadas
+
+
 def generar_secciones(
     entidad: str,
     contexto: str,
     llm: LLMProvider,
     on_progress: Optional[Callable[[str, bool], None]] = None,
     rapido: bool = False,
-) -> tuple[Dict[str, Union[str, List[str], None]], List[str]]:
+    obras_metadatos: Optional[List[str]] = None,
+) -> tuple[Secciones, List[str]]:
     """Generate the three LLM sections. Returns ``(secciones, fallos)``.
 
-    The context is truncated to at most 2000 characters and reused for every
-    call. A failing section is stored as ``None`` (rendered as a placeholder)
-    and does not abort the remaining sections. With ``rapido=True`` a single
-    call produces all three sections.
+    The context is truncated to at most ``LIMITE_CONTEXTO_PERFIL`` characters
+    and reused for every call. A failing section is stored as ``None``
+    (rendered as a placeholder) and does not abort the remaining sections.
+    ``obras_metadatos`` are merged into the works section as their
+    deterministic base. With ``rapido=True`` a single call produces all three
+    sections.
     """
-    contexto = truncar_contexto(contexto)
+    contexto = truncar_contexto(contexto, limite=LIMITE_CONTEXTO_PERFIL)
     if rapido:
-        return _generar_rapido(entidad, contexto, llm, on_progress)
+        secciones, fallos = _generar_rapido(entidad, contexto, llm, on_progress)
+        _aplicar_obras_metadatos(secciones, obras_metadatos)
+        return secciones, fallos
 
-    secciones: Dict[str, Union[str, List[str], None]] = {}
+    secciones: Secciones = {}
     fallos: List[str] = []
 
     for clave in SECCIONES:
@@ -393,6 +507,7 @@ def generar_secciones(
         if on_progress:
             on_progress(clave, ok)
 
+    _aplicar_obras_metadatos(secciones, obras_metadatos)
     return secciones, fallos
 
 
@@ -407,17 +522,21 @@ def _enlace(mencion: Mencion, base: Path) -> str:
     return f"- [{texto}]({relativo}) · {_plural_menciones(mencion.conteo)}"
 
 
-def _render_seccion(contenido: Union[str, List[str], None]) -> str:
+def _render_seccion(contenido: Union[str, List[str], List[Dict[str, str]], None]) -> str:
     if isinstance(contenido, list):
         if not contenido:
             return PLACEHOLDER
-        return "\n".join(f"- {item}" for item in contenido)
+        titulos = [
+            item["titulo"] if isinstance(item, dict) else str(item)
+            for item in contenido
+        ]
+        return "\n".join(f"- {titulo}" for titulo in titulos)
     return contenido or PLACEHOLDER
 
 
 def _frontmatter(
     entidad: str,
-    secciones: Dict[str, Union[str, List[str], None]],
+    secciones: Secciones,
     generado_en: datetime,
 ) -> str:
     obras = secciones.get("obras")
@@ -425,7 +544,10 @@ def _frontmatter(
         "entidad": entidad,
         "generado": generado_en.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "obras": [
-            {"titulo": str(obra), "origen": "ia"}
+            {
+                "titulo": obra["titulo"] if isinstance(obra, dict) else str(obra),
+                "origen": obra.get("origen", "ia") if isinstance(obra, dict) else "ia",
+            }
             for obra in (obras if isinstance(obras, list) else [])
         ],
     }
@@ -435,7 +557,7 @@ def _frontmatter(
 
 def renderizar_markdown(
     entidad: str,
-    secciones: Dict[str, Union[str, List[str], None]],
+    secciones: Secciones,
     menciones: List[Mencion],
     generado_en: datetime,
     base: Path = Path("_meta") / "perfiles",

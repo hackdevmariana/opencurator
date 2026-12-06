@@ -49,6 +49,7 @@ from core.generation.glossary import (
 from core.generation.profile import (
     buscar_menciones,
     construir_contexto as construir_contexto_perfil,
+    extraer_obras_de_metadatos,
     generar_secciones,
     renderizar_markdown as renderizar_perfil,
 )
@@ -513,6 +514,9 @@ def generate_profile(
     config = load_config()
     llm = crear_llm(config)
     contexto = construir_contexto_perfil(menciones)
+    obras_metadatos = extraer_obras_de_metadatos(
+        nombre_entidad, [doc for doc, _ in parseados]
+    )
 
     columnas = Progress(
         SpinnerColumn(),
@@ -529,7 +533,12 @@ def generate_profile(
             progreso.update(tarea, advance=1)
 
         secciones, fallos = generar_secciones(
-            nombre_entidad, contexto, llm, on_progress=_avanzar, rapido=quick
+            nombre_entidad,
+            contexto,
+            llm,
+            on_progress=_avanzar,
+            rapido=quick,
+            obras_metadatos=obras_metadatos,
         )
 
     slug = DocumentoMetadata.generar_id(nombre_entidad)

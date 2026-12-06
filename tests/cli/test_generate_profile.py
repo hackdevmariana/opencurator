@@ -194,3 +194,23 @@ def test_generate_profile_quick_usa_una_sola_llamada(runner, proyecto, monkeypat
     destino = proyecto / "_meta" / "perfiles" / "mises.md"
     assert destino.exists()
     assert "origen: ia" in destino.read_text(encoding="utf-8")
+
+
+def test_generate_profile_incluye_obras_de_metadatos(runner, proyecto, monkeypatch):
+    _init(runner)
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "La Acción Humana",
+        cuerpo="Murray N. Rothbard escribió sobre economía.",
+        autor=["Murray N. Rothbard"],
+    )
+    _parchear_llm(monkeypatch, FakeLLM())
+
+    resultado = runner.invoke(app, ["generate", "profile", "Murray N. Rothbard"])
+
+    assert resultado.exit_code == 0
+    markdown = (
+        proyecto / "_meta" / "perfiles" / "murray-n-rothbard.md"
+    ).read_text(encoding="utf-8")
+    assert "origen: metadatos" in markdown
+    assert "titulo: La Acción Humana" in markdown

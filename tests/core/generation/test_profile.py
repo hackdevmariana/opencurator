@@ -13,11 +13,16 @@ from core.generation.glossary import MARCADOR_TRUNCADO
 from core.generation.profile import (
     PLACEHOLDER,
     SIN_OBRAS,
+    TITULOS_GENERICOS,
+    _es_titulo_valido,
     _limpiar_lista,
     _limpiar_texto,
     buscar_menciones,
+    combinar_obras,
     construir_contexto,
+    extraer_obras_de_metadatos,
     generar_secciones,
+    prompt_resumen,
     renderizar_markdown,
 )
 from core.ingestion.assembler import ensamblar_documento
@@ -201,7 +206,7 @@ def test_respuesta_json_del_modelo_se_acepta(tmp_path):
     assert fallos == []
     assert secciones["resumen"] == "Economista austriaco. Liberal clásico."
     assert secciones["ideas"] == ["Libre mercado", "Crítica al socialismo"]
-    assert secciones["obras"] == ["La acción humana"]
+    assert secciones["obras"] == [{"titulo": "La acción humana", "origen": "ia"}]
 
 
 def test_obras_vacias_no_cuentan_como_fallo():
@@ -309,7 +314,7 @@ def test_contexto_largo_se_trunca_en_cada_llamada():
     assert len(llm.prompts) == 3
     for prompt in llm.prompts:
         assert MARCADOR_TRUNCADO in prompt
-        assert "a" * 2001 not in prompt
+        assert "a" * 3001 not in prompt
         assert "ÚNICAMENTE en español" in prompt
 
 
@@ -327,7 +332,7 @@ def test_seccion_con_cjk_usa_placeholder_y_continua():
     assert secciones["resumen"] is None
     assert len(fallos) == 1
     assert secciones["ideas"] == ["Libre mercado"]
-    assert secciones["obras"] == ["La acción humana"]
+    assert secciones["obras"] == [{"titulo": "La acción humana", "origen": "ia"}]
 
 
 def test_modo_rapido_usa_una_sola_llamada():
@@ -339,7 +344,7 @@ def test_modo_rapido_usa_una_sola_llamada():
     assert fallos == []
     assert secciones["resumen"] == "Economista austriaco. Liberal clásico."
     assert secciones["ideas"] == ["Libre mercado", "Crítica al socialismo"]
-    assert secciones["obras"] == ["La acción humana"]
+    assert secciones["obras"] == [{"titulo": "La acción humana", "origen": "ia"}]
 
 
 def test_frontmatter_yaml_marca_las_obras_como_ia(tmp_path):
@@ -354,3 +359,93 @@ def test_frontmatter_yaml_marca_las_obras_como_ia(tmp_path):
         {"titulo": "Socialismo", "origen": "ia"},
     ]
     assert cuerpo.lstrip().startswith("# Perfil: Ludwig von Mises")
+
+
+# --- Obras deterministas ----------------------------------------------------
+
+
+def test_extraer_obras_de_metadatos_cuando_entidad_es_autora(tmp_path):
+    doc, _ = _doc(
+        tmp_path, "a.md", "La Acción Humana", autor=["Murray N. Rothbard"]
+    )
+    otro, _ = _doc(tmp_path, "b.md", "Otro libro", autor=["Friedrich A. Hayek"])
+
+    obras = extraer_obras_de_metadatos("Murray N. Rothbard", [doc, otro])
+
+    assert obras == ["La Acción Humana"]
+
+
+def test_extraer_obras_de_metadatos_desde_fuentes_citadas(tmp_path):
+    doc = ensamblar_documento(
+        "Cuerpo.",
+        {
+            "titulo": "Ensayo sobre Rothbard",
+            "tags": [],
+            "conceptos": [],
+            "resumen": "Resumen.",
+        },
+        {
+            "id": DocumentoMetadata.generar_id("Ensayo sobre Rothbard"),
+            "tipo": "pdf",
+            "archivo_original": "origen.pdf",
+            "titulo": "El hombre, la economía y el estado",
+            "autor": ["Murray N. Rothbard"],
+        },
+    )
+
+    obras = extraer_obras_de_metadatos("Murray N. Rothbard", [doc])
+
+    assert obras == ["El hombre, la economía y el estado"]
+
+
+def test_titulos_genericos_no_son_obras(tmp_path):
+    generico, _ = _doc(
+        tmp_path, "a.md", "Título del documento", autor=["Murray N. Rothbard"]
+    )
+
+    assert extraer_obras_de_metadatos("Murray N. Rothbard", [generico]) == []
+    assert not _es_titulo_valido("Título del documento")
+    assert not _es_titulo_valido(None)
+    assert not _es_titulo_valido("abc")
+    assert "título del documento" in TITULOS_GENERICOS
+
+
+def test_combinar_obras_sin_duplicados_con_origenes():
+    combinadas = combinar_obras(
+        ["La Acción Humana"], ["la accion humana", "Socialismo"]
+    )
+
+    assert combinadas == [
+        {"titulo": "La Acción Humana", "origen": "metadatos"},
+        {"titulo": "Socialismo", "origen": "ia"},
+    ]
+
+
+def test_prompt_de_resumen_pide_exhaustividad():
+    prompt = prompt_resumen("Murray N. Rothbard", "contexto")
+
+    assert "Mínimo 4-5 frases" in prompt
+    assert "años de vida" in prompt
+    assert "ÚNICAMENTE en español" in prompt
+
+
+def test_frontmatter_marca_obras_de_metadatos_y_de_ia(tmp_path):
+    _doc(tmp_path, "a.md", "Doc A", cuerpo="Cuerpo del documento.")
+    secciones, _ = generar_secciones(
+        "Mises", "contexto", FakeLLM(), obras_metadatos=["La Acción Humana"]
+    )
+
+    markdown = renderizar_markdown(
+        "Mises",
+        secciones,
+        [],
+        datetime(2026, 12, 6, tzinfo=timezone.utc),
+        base=tmp_path / "_meta" / "perfiles",
+    )
+
+    _, frontmatter, _ = markdown.split("---", 2)
+    datos = yaml.safe_load(frontmatter)
+    assert datos["obras"] == [
+        {"titulo": "La Acción Humana", "origen": "metadatos"},
+        {"titulo": "Socialismo", "origen": "ia"},
+    ]
