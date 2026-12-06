@@ -57,8 +57,9 @@ from the beginning and to ignore final sections such as "En la misma colección"
 response MUST be parsed as JSON yielding exactly the semantic keys `titulo`,
 `tags`, `resumen`, `conceptos` with their expected types, plus an optional
 `autor` list. A missing `autor` MUST yield `None`; a string `autor` MUST be
-coerced to a single-element list; `tags` and `conceptos` MUST be normalised to
-slugs.
+coerced to a single-element list; `tags` MUST be normalised to slugs, while
+`conceptos` MUST preserve their original form (accents and case included),
+dropping only values that cannot produce a slug.
 
 #### Scenario: Fake LLM returning valid JSON produces a typed dict
 - **WHEN** the injected LLM returns valid JSON with the semantic keys
@@ -97,6 +98,15 @@ slugs.
 - **WHEN** the beginning of the text names the real author and a final section
   names a different one from the publisher's collection
 - **THEN** the extracted `autor` corresponds to the beginning of the text
+
+#### Scenario: Conceptos keep their original form
+- **WHEN** the LLM returns `"conceptos": ["Ética Aplicada", "???"]`
+- **THEN** the returned `conceptos` equal `["Ética Aplicada"]`, preserving
+  accents and case
+
+#### Scenario: Tags are still normalised to slugs
+- **WHEN** the LLM returns `"tags": ["Libertad Económica"]`
+- **THEN** the returned `tags` equal `["libertad-economica"]`
 
 #### Scenario: Invalid tipo_fuente raises ValueError before calling the LLM
 - **WHEN** `tipo_fuente` is not a valid `TipoFuenteItem` value

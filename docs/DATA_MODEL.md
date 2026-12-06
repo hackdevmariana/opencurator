@@ -37,7 +37,7 @@ DocumentoMetadata (root)
 ├── Classification
 │   ├── tags[] (controlled vocabulary)
 │   ├── resumen (optional semantic summary)
-│   ├── conceptos[]
+│   ├── conceptos[] (original form; slug is only the grouping key)
 │   └── relaciones[] (list of RelacionMetadata)
 │
 ├── Governance
@@ -433,8 +433,8 @@ autor:
   - "Friedrich A. Hayek"
 
 conceptos:
-  - derecho-natural
-  - escolastica
+  - derecho natural
+  - escolástica
 
 relaciones:
   - destino: segunda-escolastica
@@ -504,8 +504,8 @@ autor:
   - "Francisco de Vitoria"
 
 conceptos:
-  - ley-natural
-  - derechos-humanos
+  - ley natural
+  - derechos humanos
 
 relaciones: []
 
