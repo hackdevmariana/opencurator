@@ -1,13 +1,15 @@
 """Unit tests for the pure entity-profile logic.
 
-Spec: openspec/changes/add-generate-profile/specs/core-generation/spec.md
+Spec: openspec/changes/improve-profile-quality/specs/core-generation/spec.md
 """
 
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
+from core.generation.glossary import MARCADOR_TRUNCADO
 from core.generation.profile import (
     PLACEHOLDER,
     SIN_OBRAS,
@@ -33,6 +35,12 @@ class FakeLLM:
         self.prompts.append(prompt)
         if self.falla_en and self.falla_en in prompt:
             raise RuntimeError("fallo simulado")
+        if "perfil rápido" in prompt:
+            return (
+                '{"resumen": "Economista austriaco. Liberal clásico.", '
+                '"ideas": ["Libre mercado", "Crítica al socialismo"], '
+                '"obras": ["La acción humana"]}'
+            )
         if "introducción de un perfil" in prompt:
             return "Economista austriaco. Defendió el liberalismo clásico."
         if "ideas clave" in prompt:
@@ -251,7 +259,8 @@ def _perfil_renderizado(tmp_path, entidad="Ludwig von Mises"):
 def test_render_incluye_las_cuatro_secciones_en_orden(tmp_path):
     markdown = _perfil_renderizado(tmp_path)
 
-    assert markdown.startswith("# Perfil: Ludwig von Mises")
+    assert markdown.startswith("---\n")
+    assert "# Perfil: Ludwig von Mises" in markdown
     assert "Generado automáticamente el 2026-12-06T10:30:00Z" in markdown
     posiciones = [
         markdown.index("## Resumen"),
@@ -287,3 +296,61 @@ def test_render_muestra_placeholder_si_falla_una_seccion(tmp_path):
     )
 
     assert PLACEHOLDER in markdown
+
+
+# --- Calidad del perfil -----------------------------------------------------
+
+
+def test_contexto_largo_se_trunca_en_cada_llamada():
+    llm = FakeLLM()
+
+    generar_secciones("Mises", "a" * 5000, llm)
+
+    assert len(llm.prompts) == 3
+    for prompt in llm.prompts:
+        assert MARCADOR_TRUNCADO in prompt
+        assert "a" * 2001 not in prompt
+        assert "ÚNICAMENTE en español" in prompt
+
+
+def test_seccion_con_cjk_usa_placeholder_y_continua():
+    class CjkLLM:
+        def generar(self, prompt: str) -> str:
+            if "introducción de un perfil" in prompt:
+                return "市场竞争对于企业具有重要影响。"
+            if "ideas clave" in prompt:
+                return "- Libre mercado"
+            return "- La acción humana"
+
+    secciones, fallos = generar_secciones("Mises", "contexto", CjkLLM())
+
+    assert secciones["resumen"] is None
+    assert len(fallos) == 1
+    assert secciones["ideas"] == ["Libre mercado"]
+    assert secciones["obras"] == ["La acción humana"]
+
+
+def test_modo_rapido_usa_una_sola_llamada():
+    llm = FakeLLM()
+
+    secciones, fallos = generar_secciones("Mises", "contexto", llm, rapido=True)
+
+    assert len(llm.prompts) == 1
+    assert fallos == []
+    assert secciones["resumen"] == "Economista austriaco. Liberal clásico."
+    assert secciones["ideas"] == ["Libre mercado", "Crítica al socialismo"]
+    assert secciones["obras"] == ["La acción humana"]
+
+
+def test_frontmatter_yaml_marca_las_obras_como_ia(tmp_path):
+    markdown = _perfil_renderizado(tmp_path)
+
+    _, frontmatter, cuerpo = markdown.split("---", 2)
+    datos = yaml.safe_load(frontmatter)
+    assert datos["entidad"] == "Ludwig von Mises"
+    assert datos["generado"] == "2026-12-06T10:30:00Z"
+    assert datos["obras"] == [
+        {"titulo": "La acción humana", "origen": "ia"},
+        {"titulo": "Socialismo", "origen": "ia"},
+    ]
+    assert cuerpo.lstrip().startswith("# Perfil: Ludwig von Mises")

@@ -476,7 +476,12 @@ def generate_glossary(
 @generate_app.command("profile")
 @_manejar_errores
 def generate_profile(
-    nombre_entidad: str = typer.Argument(..., help="Nombre de la entidad a perfilar")
+    nombre_entidad: str = typer.Argument(..., help="Nombre de la entidad a perfilar"),
+    quick: bool = typer.Option(
+        False,
+        "--quick",
+        help="Una sola llamada al LLM (para entidades con 1-2 menciones)",
+    ),
 ) -> None:
     """Genera _meta/perfiles/<slug>.md con las menciones de una entidad."""
     documentos = _documentos_del_proyecto()
@@ -516,13 +521,15 @@ def generate_profile(
         MofNCompleteColumn(),
     )
     with columnas as progreso:
-        tarea = progreso.add_task("Generando secciones del perfil", total=3)
+        tarea = progreso.add_task(
+            "Generando secciones del perfil", total=1 if quick else 3
+        )
 
         def _avanzar(seccion: str, ok: bool) -> None:
             progreso.update(tarea, advance=1)
 
         secciones, fallos = generar_secciones(
-            nombre_entidad, contexto, llm, on_progress=_avanzar
+            nombre_entidad, contexto, llm, on_progress=_avanzar, rapido=quick
         )
 
     slug = DocumentoMetadata.generar_id(nombre_entidad)

@@ -1,6 +1,6 @@
 """CLI tests for ``oc generate profile``.
 
-Spec: openspec/changes/add-generate-profile/specs/cli-layer/spec.md
+Spec: openspec/changes/improve-profile-quality/specs/cli-layer/spec.md
 """
 
 from pathlib import Path
@@ -24,6 +24,11 @@ class FakeLLM:
         self.llamadas += 1
         if self.falla_en and self.falla_en in prompt:
             raise RuntimeError("fallo simulado")
+        if "perfil rápido" in prompt:
+            return (
+                '{"resumen": "Economista austriaco. Liberal clásico.", '
+                '"ideas": ["Libre mercado"], "obras": ["La acción humana"]}'
+            )
         if "introducción de un perfil" in prompt:
             return "Economista austriaco. Defendió el liberalismo clásico."
         if "ideas clave" in prompt:
@@ -106,7 +111,8 @@ def test_generate_profile_escribe_el_artefacto(runner, proyecto, monkeypatch):
     destino = proyecto / "_meta" / "perfiles" / "ludwig-von-mises.md"
     assert destino.exists()
     markdown = destino.read_text(encoding="utf-8")
-    assert markdown.startswith("# Perfil: Ludwig von Mises")
+    assert markdown.startswith("---\n")
+    assert "# Perfil: Ludwig von Mises" in markdown
     assert "## Resumen" in markdown
     assert "## Ideas clave / Contribuciones" in markdown
     assert "## Obras mencionadas" in markdown
@@ -173,3 +179,18 @@ def test_generate_profile_omite_documentos_invalidos(runner, proyecto, monkeypat
     assert resultado.exit_code == 0
     assert "Omitido" in resultado.output
     assert (proyecto / "_meta" / "perfiles" / "mises.md").exists()
+
+
+def test_generate_profile_quick_usa_una_sola_llamada(runner, proyecto, monkeypatch):
+    _init(runner)
+    _escribir_doc(proyecto / "00_inbox", "Documento A", cuerpo="Mises escribió.")
+    llm = FakeLLM()
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(app, ["generate", "profile", "Mises", "--quick"])
+
+    assert resultado.exit_code == 0
+    assert llm.llamadas == 1
+    destino = proyecto / "_meta" / "perfiles" / "mises.md"
+    assert destino.exists()
+    assert "origen: ia" in destino.read_text(encoding="utf-8")

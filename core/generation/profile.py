@@ -1,6 +1,6 @@
 """Entity profile generation from document mentions.
 
-Spec: openspec/changes/add-generate-profile/specs/core-generation/spec.md
+Spec: openspec/changes/improve-profile-quality/specs/core-generation/spec.md
 
 Pure helpers (no Rich/Typer imports). The only external side effect is the
 injected LLM call that writes the profile sections.
@@ -17,7 +17,13 @@ from os.path import relpath
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Pattern, Union
 
-from core.generation.glossary import _limpiar_definicion
+import yaml
+
+from core.generation.glossary import (
+    _contiene_cjk,
+    _limpiar_definicion,
+    truncar_contexto,
+)
 from core.ingestion.llm_provider import LLMProvider
 from schemas.documento import DocumentoMetadata
 
@@ -168,7 +174,9 @@ def prompt_resumen(entidad: str, contexto: str) -> str:
         f"{contexto}\n\n"
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
         '{"resumen": "2 o 3 frases en texto plano"}. Sin claves adicionales, '
-        "sin listas y sin inventar datos ausentes del contexto."
+        "sin listas y sin inventar datos ausentes del contexto. "
+        "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
+        "circunstancia."
     )
 
 
@@ -183,7 +191,8 @@ def prompt_ideas(entidad: str, contexto: str) -> str:
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
         '{"ideas": ["idea clave 1", "idea clave 2"]}. Cada idea, una frase '
         "breve en texto plano; sin claves adicionales. No inventes ideas "
-        "ausentes del contexto."
+        "ausentes del contexto. Responde ÚNICAMENTE en español. No uses "
+        "otros idiomas bajo ninguna circunstancia."
     )
 
 
@@ -198,7 +207,26 @@ def prompt_obras(entidad: str, contexto: str) -> str:
         f"{contexto}\n\n"
         "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
         '{"obras": ["título 1", "título 2"]}. Sin claves adicionales. Si el '
-        "contexto no menciona ninguna obra, responde {\"obras\": []}."
+        'contexto no menciona ninguna obra, responde {"obras": []}. '
+        "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
+        "circunstancia."
+    )
+
+
+def prompt_perfil_completo(entidad: str, contexto: str) -> str:
+    """Quick-mode prompt: all three sections in a single JSON answer."""
+    return (
+        "Eres un curador de conocimiento. Redacta un perfil rápido con el "
+        "resumen, las ideas clave y las obras de la entidad según el contexto.\n"
+        f'Entidad: "{entidad}"\n\n'
+        "Contexto (documentos donde aparece):\n"
+        f"{contexto}\n\n"
+        "IMPORTANTE: Responde SOLO con un objeto JSON de la forma "
+        '{"resumen": "2 o 3 frases", "ideas": ["idea 1", "idea 2"], '
+        '"obras": ["título 1"]}. Si no hay obras responde "obras": []. '
+        "Sin claves adicionales y sin inventar datos ausentes del contexto. "
+        "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
+        "circunstancia."
     )
 
 
@@ -256,17 +284,100 @@ def _limpiar_lista(respuesta: str) -> Optional[List[str]]:
     return items or None
 
 
+def _validar_idioma(texto: str) -> None:
+    """Reject section content written in CJK (same rule as the glossary)."""
+    if _contiene_cjk(texto):
+        raise ValueError("el contenido contiene caracteres CJK (idioma incorrecto)")
+
+
+def _seccion_desde_respuesta(
+    clave: str, respuesta: Union[str, List[str], None]
+) -> Union[str, List[str]]:
+    """Validate and clean one section answer; raises when unusable."""
+    if clave == "resumen":
+        if isinstance(respuesta, list):
+            respuesta = " ".join(str(item) for item in respuesta)
+        texto = _limpiar_texto(respuesta or "")
+        if not texto:
+            raise ValueError("la respuesta está vacía")
+        _validar_idioma(texto)
+        return texto
+
+    if isinstance(respuesta, list):
+        items = [str(item).strip() for item in respuesta if str(item).strip()]
+    else:
+        items = _limpiar_lista(respuesta or "") or []
+
+    if clave == "obras" and not items:
+        return SIN_OBRAS
+    if not items:
+        raise ValueError("la respuesta está vacía")
+    for item in items:
+        _validar_idioma(item)
+    return items
+
+
+def _parsear_json(respuesta: str) -> Dict[str, object]:
+    texto = respuesta.strip()
+    texto = re.sub(r"^```[a-zA-Z]*\s*", "", texto)
+    texto = re.sub(r"\s*```$", "", texto).strip()
+    try:
+        datos = json.loads(texto)
+    except json.JSONDecodeError as exc:
+        raise ValueError("la respuesta no es un objeto JSON válido") from exc
+    if not isinstance(datos, dict):
+        raise ValueError("la respuesta no es un objeto JSON válido")
+    return datos
+
+
+def _generar_rapido(
+    entidad: str,
+    contexto: str,
+    llm: LLMProvider,
+    on_progress: Optional[Callable[[str, bool], None]],
+) -> tuple[Dict[str, Union[str, List[str], None]], List[str]]:
+    """Quick mode: one LLM call producing all three sections."""
+    secciones: Dict[str, Union[str, List[str], None]] = {clave: None for clave in SECCIONES}
+    fallos: List[str] = []
+    try:
+        respuesta = llm.generar(prompt_perfil_completo(entidad, contexto))
+        datos = _parsear_json(respuesta)
+    except Exception as exc:  # un fallo de la llamada afecta a las tres secciones
+        fallos.append(f"perfil rápido: {exc}")
+        if on_progress:
+            on_progress("rapido", False)
+        return secciones, fallos
+
+    for clave in SECCIONES:
+        try:
+            secciones[clave] = _seccion_desde_respuesta(clave, datos.get(clave))
+        except Exception as exc:  # no abortar el perfil por una sección
+            secciones[clave] = None
+            fallos.append(f"{_ETIQUETAS_SECCION[clave]}: {exc}")
+
+    if on_progress:
+        on_progress("rapido", not fallos)
+    return secciones, fallos
+
+
 def generar_secciones(
     entidad: str,
     contexto: str,
     llm: LLMProvider,
     on_progress: Optional[Callable[[str, bool], None]] = None,
+    rapido: bool = False,
 ) -> tuple[Dict[str, Union[str, List[str], None]], List[str]]:
     """Generate the three LLM sections. Returns ``(secciones, fallos)``.
 
-    A failing section is stored as ``None`` (rendered as a placeholder) and does
-    not abort the remaining sections.
+    The context is truncated to at most 2000 characters and reused for every
+    call. A failing section is stored as ``None`` (rendered as a placeholder)
+    and does not abort the remaining sections. With ``rapido=True`` a single
+    call produces all three sections.
     """
+    contexto = truncar_contexto(contexto)
+    if rapido:
+        return _generar_rapido(entidad, contexto, llm, on_progress)
+
     secciones: Dict[str, Union[str, List[str], None]] = {}
     fallos: List[str] = []
 
@@ -274,19 +385,7 @@ def generar_secciones(
         ok = True
         try:
             respuesta = llm.generar(_CONSTRUCTORES[clave](entidad, contexto))
-            if clave == "resumen":
-                texto = _limpiar_texto(respuesta)
-                if not texto:
-                    raise ValueError("la respuesta está vacía")
-                secciones[clave] = texto
-            else:
-                items = _limpiar_lista(respuesta)
-                if clave == "obras":
-                    secciones[clave] = items or SIN_OBRAS
-                elif not items:
-                    raise ValueError("la respuesta está vacía")
-                else:
-                    secciones[clave] = items
+            secciones[clave] = _seccion_desde_respuesta(clave, respuesta)
         except Exception as exc:  # no abortar el perfil por una sección
             secciones[clave] = None
             fallos.append(f"{_ETIQUETAS_SECCION[clave]}: {exc}")
@@ -316,6 +415,24 @@ def _render_seccion(contenido: Union[str, List[str], None]) -> str:
     return contenido or PLACEHOLDER
 
 
+def _frontmatter(
+    entidad: str,
+    secciones: Dict[str, Union[str, List[str], None]],
+    generado_en: datetime,
+) -> str:
+    obras = secciones.get("obras")
+    datos = {
+        "entidad": entidad,
+        "generado": generado_en.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "obras": [
+            {"titulo": str(obra), "origen": "ia"}
+            for obra in (obras if isinstance(obras, list) else [])
+        ],
+    }
+    cuerpo = yaml.safe_dump(datos, sort_keys=False, allow_unicode=True)
+    return f"---\n{cuerpo}---"
+
+
 def renderizar_markdown(
     entidad: str,
     secciones: Dict[str, Union[str, List[str], None]],
@@ -325,6 +442,8 @@ def renderizar_markdown(
 ) -> str:
     """Render the profile as Markdown, with links relative to ``base``."""
     lineas: List[str] = [
+        _frontmatter(entidad, secciones, generado_en),
+        "",
         f"# Perfil: {entidad}",
         "",
         f"Generado automáticamente el {generado_en.strftime('%Y-%m-%dT%H:%M:%SZ')}",
