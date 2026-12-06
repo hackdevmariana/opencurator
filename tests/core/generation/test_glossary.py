@@ -9,13 +9,18 @@ from pathlib import Path
 import pytest
 
 from core.generation.glossary import (
+    LIMITE_CONTEXTO,
+    MARCADOR_TRUNCADO,
     MARCADOR_UNO,
     PLACEHOLDER,
     _limpiar_definicion,
     agrupar_conceptos,
     construir_contexto,
+    construir_contexto_minimo,
     generar_definiciones,
+    parsear_glosario,
     renderizar_markdown,
+    truncar_contexto,
 )
 from core.ingestion.assembler import ensamblar_documento
 
@@ -233,6 +238,139 @@ def test_contexto_incluye_frases_del_cuerpo_con_tildes(tmp_path):
 
     assert "El cálculo económico es central" in contexto
     assert "Otra idea suelta" not in contexto
+
+
+# --- Truncado y reintento ---------------------------------------------------
+
+
+def test_truncar_contexto_largo_respeta_el_limite_y_marca():
+    truncado = truncar_contexto("x" * 5000)
+
+    assert len(truncado) <= LIMITE_CONTEXTO
+    assert truncado.endswith(MARCADOR_TRUNCADO)
+
+
+def test_truncar_contexto_corto_queda_intacto():
+    contexto = "Título: A\nResumen: B"
+
+    assert truncar_contexto(contexto) == contexto
+
+
+def test_construir_contexto_minimo_omite_fragmentos(tmp_path):
+    doc, ruta = _doc(
+        tmp_path,
+        "a.md",
+        "Doc A",
+        ["socialismo"],
+        cuerpo="El socialismo es un sistema económico. Otra frase.",
+        resumen="Resumen sobre el socialismo.",
+    )
+    entradas = agrupar_conceptos([(doc, ruta)])
+
+    contexto = construir_contexto_minimo(entradas[0])
+
+    assert "Título: Doc A" in contexto
+    assert "Resumen: Resumen sobre el socialismo." in contexto
+    assert "Fragmento:" not in contexto
+
+
+def test_generar_definiciones_envia_contexto_truncado(tmp_path):
+    doc, ruta = _doc(tmp_path, "a.md", "Doc A", ["socialismo"], resumen="R" * 4000)
+
+    class CapturaLLM:
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def generar(self, prompt: str) -> str:
+            self.prompts.append(prompt)
+            return "Definición suficientemente larga para no reintentar."
+
+    entradas = agrupar_conceptos([(doc, ruta)])
+    llm = CapturaLLM()
+
+    generar_definiciones(entradas, llm)
+
+    assert len(llm.prompts) == 1
+    assert MARCADOR_TRUNCADO in llm.prompts[0]
+    assert len(llm.prompts[0]) < LIMITE_CONTEXTO + 1000
+
+
+def test_reintento_con_contexto_minimo(tmp_path):
+    doc, ruta = _doc(
+        tmp_path,
+        "a.md",
+        "Doc A",
+        ["socialismo"],
+        cuerpo="El socialismo es un sistema económico. Otra frase.",
+        resumen="Resumen sobre el socialismo.",
+    )
+
+    class ReintentoLLM:
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def generar(self, prompt: str) -> str:
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                return ""
+            return "Definición recuperada con contexto mínimo."
+
+    entradas = agrupar_conceptos([(doc, ruta)])
+    llm = ReintentoLLM()
+
+    fallos = generar_definiciones(entradas, llm)
+
+    assert len(llm.prompts) == 2
+    assert "Fragmento:" in llm.prompts[0]
+    assert "Fragmento:" not in llm.prompts[1]
+    assert "Título: Doc A" in llm.prompts[1]
+    assert "Resumen:" in llm.prompts[1]
+    assert fallos == []
+    assert entradas[0].definicion == "Definición recuperada con contexto mínimo."
+
+
+def test_dos_respuestas_cortas_usan_placeholder(tmp_path):
+    doc, ruta = _doc(tmp_path, "a.md", "Doc A", ["socialismo"])
+
+    class CortoLLM:
+        def __init__(self):
+            self.llamadas = 0
+
+        def generar(self, prompt: str) -> str:
+            self.llamadas += 1
+            return "corto"
+
+    entradas = agrupar_conceptos([(doc, ruta)])
+    llm = CortoLLM()
+
+    fallos = generar_definiciones(entradas, llm)
+
+    assert llm.llamadas == 2
+    assert entradas[0].definicion == PLACEHOLDER
+    assert len(fallos) == 1
+
+
+def test_parsear_glosario_extrae_definiciones(tmp_path):
+    documentos = [
+        _doc(tmp_path, "a.md", "Doc A", ["Socialismo", "calculo-economico"]),
+        _doc(tmp_path, "b.md", "Doc B", ["socialismo"]),
+        _doc(tmp_path, "c.md", "Doc C", ["anarcocapitalismo"]),
+    ]
+    entradas = agrupar_conceptos(documentos)
+    generar_definiciones(entradas, FakeLLM(falla_en="calculo-economico"))
+    markdown = renderizar_markdown(entradas, datetime.now(timezone.utc))
+
+    parseado = parsear_glosario(markdown)
+
+    assert parseado["socialismo"] == (
+        "Definición de prueba en dos frases. Segunda frase."
+    )
+    assert parseado["calculo-economico"] == PLACEHOLDER
+    assert parseado["anarcocapitalismo"] == (
+        "Definición de prueba en dos frases. Segunda frase."
+    )
+    assert "*(también aparece como:" not in parseado["socialismo"]
+    assert MARCADOR_UNO not in parseado["anarcocapitalismo"]
 
 
 # --- Renderizado ------------------------------------------------------------

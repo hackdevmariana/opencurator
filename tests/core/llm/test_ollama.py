@@ -60,12 +60,81 @@ def test_generar_payload_without_response_raises_value_error():
         _provider(handler).generar("hola")
 
 
-def test_generar_http_error_status_raises_value_error():
+def test_generar_http_error_status_raises_value_error(monkeypatch):
+    monkeypatch.setattr("core.llm.ollama.time.sleep", lambda _: None)
+    intentos = {"n": 0}
+
     def handler(request: httpx.Request) -> httpx.Response:
+        intentos["n"] += 1
         return httpx.Response(500, json={"error": "boom"})
 
     with pytest.raises(ValueError):
         _provider(handler).generar("hola")
+    assert intentos["n"] == 2
+
+
+def _sin_espera(monkeypatch) -> list[float]:
+    esperas: list[float] = []
+    monkeypatch.setattr("core.llm.ollama.time.sleep", esperas.append)
+    return esperas
+
+
+def test_generar_reintenta_tras_500(monkeypatch):
+    esperas = _sin_espera(monkeypatch)
+    intentos = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        intentos["n"] += 1
+        if intentos["n"] == 1:
+            return httpx.Response(500, json={"error": "boom"})
+        return httpx.Response(200, json={"response": "recuperado"})
+
+    assert _provider(handler).generar("hola") == "recuperado"
+    assert intentos["n"] == 2
+    assert esperas == [2.0]
+
+
+def test_generar_reintenta_tras_timeout(monkeypatch):
+    esperas = _sin_espera(monkeypatch)
+    intentos = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        intentos["n"] += 1
+        if intentos["n"] == 1:
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(200, json={"response": "recuperado"})
+
+    assert _provider(handler).generar("hola") == "recuperado"
+    assert intentos["n"] == 2
+    assert esperas == [2.0]
+
+
+def test_generar_500_persistente_propaga_tras_dos_intentos(monkeypatch):
+    esperas = _sin_espera(monkeypatch)
+    intentos = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        intentos["n"] += 1
+        return httpx.Response(500, json={"error": "boom"})
+
+    with pytest.raises(ValueError):
+        _provider(handler).generar("hola")
+    assert intentos["n"] == 2
+    assert esperas == [2.0]
+
+
+def test_generar_4xx_no_reintenta(monkeypatch):
+    esperas = _sin_espera(monkeypatch)
+    intentos = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        intentos["n"] += 1
+        return httpx.Response(400, json={"error": "bad request"})
+
+    with pytest.raises(ValueError):
+        _provider(handler).generar("hola")
+    assert intentos["n"] == 1
+    assert esperas == []
 
 
 # --- Factory ----------------------------------------------------------------

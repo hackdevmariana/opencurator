@@ -40,9 +40,17 @@ from core.ingestion.assembler import (
 from core.ingestion.converters import convertir_pdf, convertir_url
 from core.ingestion.metadata import extraer_metadatos
 from core.generation.glossary import (
+    PLACEHOLDER,
     agrupar_conceptos,
     generar_definiciones,
+    parsear_glosario,
     renderizar_markdown,
+)
+from core.generation.profile import (
+    buscar_menciones,
+    construir_contexto as construir_contexto_perfil,
+    generar_secciones,
+    renderizar_markdown as renderizar_perfil,
 )
 from schemas.documento import DocumentoMetadata
 
@@ -349,7 +357,13 @@ def _documentos_del_proyecto() -> List[Path]:
 
 @generate_app.command("glossary")
 @_manejar_errores
-def generate_glossary() -> None:
+def generate_glossary(
+    retry_failed: bool = typer.Option(
+        False,
+        "--retry-failed",
+        help="Regenera solo los términos con placeholder del glosario existente.",
+    ),
+) -> None:
     """Genera _meta/glosario.md con definiciones y referencias a los documentos."""
     documentos = _documentos_del_proyecto()
     if not documentos:
@@ -390,6 +404,28 @@ def generate_glossary() -> None:
         )
         raise typer.Exit(code=0)
 
+    destino = Path(META) / "glosario.md"
+    pendientes = entradas
+    if retry_failed:
+        if not destino.is_file():
+            raise FileNotFoundError(
+                "No existe '_meta/glosario.md'. Ejecuta 'oc generate glossary' primero."
+            )
+        existentes = parsear_glosario(destino.read_text(encoding="utf-8"))
+        pendientes = []
+        for entrada in entradas:
+            definicion = existentes.get(entrada.clave)
+            if definicion is None or definicion.strip() == PLACEHOLDER:
+                pendientes.append(entrada)
+            else:
+                entrada.definicion = definicion
+        if not pendientes:
+            rich.print(
+                "[yellow]No hay términos fallidos.[/yellow] "
+                "El glosario existente está completo."
+            )
+            raise typer.Exit(code=0)
+
     columnas = Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -398,14 +434,18 @@ def generate_glossary() -> None:
     )
     fallos: List[str] = []
     with columnas as progreso:
-        tarea = progreso.add_task("Generando definiciones", total=len(entradas))
+        descripcion = (
+            "Regenerando definiciones"
+            if retry_failed
+            else "Generando definiciones"
+        )
+        tarea = progreso.add_task(descripcion, total=len(pendientes))
 
         def _avanzar(termino: str, ok: bool) -> None:
             progreso.update(tarea, advance=1)
 
-        fallos.extend(generar_definiciones(entradas, llm, on_progress=_avanzar))
+        fallos.extend(generar_definiciones(pendientes, llm, on_progress=_avanzar))
 
-    destino = Path(META) / "glosario.md"
     destino.parent.mkdir(parents=True, exist_ok=True)
     generado_en = datetime.now(timezone.utc)
     destino.write_text(
@@ -415,10 +455,17 @@ def generate_glossary() -> None:
 
     if invalidos:
         rich.print(f"[yellow]Documentos omitidos:[/yellow] {invalidos}")
-    rich.print(
-        f"Glosario: [bold]{len(entradas)}[/bold] términos · "
-        f"{len(parseados)} documentos · {destino}"
-    )
+    if retry_failed:
+        rich.print(
+            f"Reintento: [bold]{len(pendientes) - len(fallos)}[/bold] de "
+            f"{len(pendientes)} términos regenerados · "
+            f"{len(entradas)} términos · {destino}"
+        )
+    else:
+        rich.print(
+            f"Glosario: [bold]{len(entradas)}[/bold] términos · "
+            f"{len(parseados)} documentos · {destino}"
+        )
     if fallos:
         rich.print(f"[yellow]Definiciones fallidas:[/yellow] {len(fallos)}")
         for fallo in fallos:
@@ -431,14 +478,76 @@ def generate_glossary() -> None:
 def generate_profile(
     nombre_entidad: str = typer.Argument(..., help="Nombre de la entidad a perfilar")
 ) -> None:
-    """Busca menciones de la entidad y propone un perfil (próximamente)."""
-    _documentos_del_proyecto()
-    slug = DocumentoMetadata.generar_id(nombre_entidad)
-    rich.print(
-        f"[yellow]Próximamente:[/yellow] se buscarán menciones de "
-        f"'{nombre_entidad}' en 00_inbox/ y 10_docs/ y se propondrá el perfil "
-        f"'_meta/perfiles/{slug}.md'."
+    """Genera _meta/perfiles/<slug>.md con las menciones de una entidad."""
+    documentos = _documentos_del_proyecto()
+
+    parseados: List[tuple] = []
+    invalidos = 0
+    for archivo in documentos:
+        try:
+            doc = DocumentoMetadata.desde_markdown(
+                archivo.read_text(encoding="utf-8")
+            )
+        except (ValueError, ValidationError) as exc:
+            invalidos += 1
+            detalle = " ".join(str(exc).split())
+            rich.print(f"[yellow]Omitido:[/yellow] {archivo} ({detalle})")
+        else:
+            parseados.append((doc, archivo))
+
+    menciones = buscar_menciones(nombre_entidad, parseados)
+    if not menciones:
+        if invalidos:
+            rich.print(f"[yellow]Documentos omitidos:[/yellow] {invalidos}")
+        rich.print(
+            f"[red]No se encontró '{escape(nombre_entidad)}' en ningún "
+            "documento.[/red] Revisa la ortografía o ingiere más documentos."
+        )
+        raise typer.Exit(code=2)
+
+    config = load_config()
+    llm = crear_llm(config)
+    contexto = construir_contexto_perfil(menciones)
+
+    columnas = Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
     )
+    with columnas as progreso:
+        tarea = progreso.add_task("Generando secciones del perfil", total=3)
+
+        def _avanzar(seccion: str, ok: bool) -> None:
+            progreso.update(tarea, advance=1)
+
+        secciones, fallos = generar_secciones(
+            nombre_entidad, contexto, llm, on_progress=_avanzar
+        )
+
+    slug = DocumentoMetadata.generar_id(nombre_entidad)
+    destino = Path(META) / "perfiles" / f"{slug}.md"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    generado_en = datetime.now(timezone.utc)
+    destino.write_text(
+        renderizar_perfil(
+            nombre_entidad, secciones, menciones, generado_en, base=destino.parent
+        ),
+        encoding="utf-8",
+    )
+
+    total_menciones = sum(mencion.conteo for mencion in menciones)
+    if invalidos:
+        rich.print(f"[yellow]Documentos omitidos:[/yellow] {invalidos}")
+    rich.print(
+        f"Perfil: [bold]{escape(nombre_entidad)}[/bold] · "
+        f"{total_menciones} menciones en {len(menciones)} documentos · {destino}"
+    )
+    if fallos:
+        rich.print(f"[yellow]Secciones fallidas:[/yellow] {len(fallos)}")
+        for fallo in fallos:
+            rich.print(f"[yellow]-[/yellow] {fallo}")
+        raise typer.Exit(code=1)
 
 
 @app.command("validate")

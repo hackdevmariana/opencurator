@@ -22,6 +22,9 @@ from schemas.documento import DocumentoMetadata, slugificar
 
 PLACEHOLDER = "_(definición no disponible)_"
 MARCADOR_UNO = "*(concepto en un solo documento)*"
+LIMITE_CONTEXTO = 2000
+MARCADOR_TRUNCADO = "... [contexto truncado]"
+MINIMO_DEFINICION = 20
 
 
 @dataclass
@@ -136,6 +139,57 @@ def construir_contexto(entrada: EntradaGlosario) -> str:
     return "\n\n".join(bloques)
 
 
+def construir_contexto_minimo(entrada: EntradaGlosario) -> str:
+    """Titles and summaries only, without body excerpts (retry context)."""
+    bloques: List[str] = []
+    for ref in entrada.referencias:
+        lineas = [f"Título: {ref.titulo}"]
+        if ref.resumen:
+            lineas.append(f"Resumen: {ref.resumen}")
+        bloques.append("\n".join(lineas))
+    return "\n\n".join(bloques)
+
+
+def truncar_contexto(contexto: str, limite: int = LIMITE_CONTEXTO) -> str:
+    """Cap ``contexto`` at ``limite`` characters, marker included."""
+    if limite <= 0 or len(contexto) <= limite:
+        return contexto
+    marca = "\n" + MARCADOR_TRUNCADO
+    if len(marca) >= limite:
+        return MARCADOR_TRUNCADO[:limite]
+    return contexto[: limite - len(marca)].rstrip() + marca
+
+
+def parsear_glosario(markdown: str) -> dict[str, str]:
+    """Map slug key -> definition from a rendered glossary.
+
+    Variant lines and the single-document marker are ignored so they are not
+    duplicated when the glossary is re-rendered.
+    """
+    definiciones: dict[str, str] = {}
+    secciones = re.split(r"^### ", markdown, flags=re.MULTILINE)[1:]
+    for seccion in secciones:
+        lineas = seccion.splitlines()
+        if not lineas:
+            continue
+        termino = lineas[0].strip()
+        if not termino:
+            continue
+        cuerpo = "\n".join(lineas[1:]).split("**Referencias:**", 1)[0]
+        restantes: List[str] = []
+        for linea in cuerpo.splitlines():
+            limpia = linea.strip()
+            if not limpia:
+                continue
+            if limpia.startswith("*(también aparece como:"):
+                continue
+            if limpia == MARCADOR_UNO:
+                continue
+            restantes.append(limpia)
+        definiciones[slugificar(termino)] = "\n".join(restantes).strip()
+    return definiciones
+
+
 def prompt_definicion(termino: str, contexto: str) -> str:
     """Prompt asking for a short, plain-text definition."""
     return (
@@ -182,15 +236,30 @@ def generar_definiciones(
     llm: LLMProvider,
     on_progress: Optional[Callable[[str, bool], None]] = None,
 ) -> List[str]:
-    """Fill ``entrada.definicion`` for each entry. Returns list of failures."""
+    """Fill ``entrada.definicion`` for each entry. Returns list of failures.
+
+    The context is truncated before each call. A definition shorter than
+    ``MINIMO_DEFINICION`` triggers exactly one retry with a minimal context
+    (titles and summaries only).
+    """
     fallos: List[str] = []
     for entrada in entradas:
         try:
-            contexto = construir_contexto(entrada)
+            contexto = truncar_contexto(construir_contexto(entrada))
             respuesta = llm.generar(prompt_definicion(entrada.termino, contexto))
             definicion = _limpiar_definicion(respuesta)
-            if not definicion:
-                raise ValueError("la definición devuelta está vacía")
+            if len(definicion) < MINIMO_DEFINICION:
+                contexto_minimo = truncar_contexto(
+                    construir_contexto_minimo(entrada)
+                )
+                respuesta = llm.generar(
+                    prompt_definicion(entrada.termino, contexto_minimo)
+                )
+                definicion = _limpiar_definicion(respuesta)
+            if len(definicion) < MINIMO_DEFINICION:
+                raise ValueError(
+                    "la definición devuelta está vacía o es demasiado corta"
+                )
             entrada.definicion = definicion
             ok = True
         except Exception as exc:  # no abortar el glosario por un término

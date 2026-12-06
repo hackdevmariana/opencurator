@@ -451,15 +451,14 @@ def test_generate_glossary_without_project_exits_2(runner, proyecto):
     assert "Traceback" not in resultado.output
 
 
-def test_generate_profile_stub(runner, proyecto):
+def test_generate_profile_without_documents_exits_2(runner, proyecto):
     _init(runner)
 
     resultado = runner.invoke(app, ["generate", "profile", "Universidad de Salamanca"])
 
-    assert resultado.exit_code == 0
-    assert "Universidad de Salamanca" in resultado.output
-    assert "universidad-de-salamanca" in resultado.output
-    assert "_meta/perfiles" in resultado.output
+    assert resultado.exit_code == 2
+    assert "No se encontró 'Universidad de Salamanca'" in resultado.output
+    assert "Traceback" not in resultado.output
 
 
 def test_generate_profile_requires_entity(runner, proyecto):
