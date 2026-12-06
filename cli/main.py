@@ -17,6 +17,7 @@ import rich
 import typer
 import yaml
 from pydantic import ValidationError
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 import warnings
@@ -42,6 +43,7 @@ from .config import (
     load_config,
 )
 from .llm import crear_llm
+from .rename import planificar, seleccionar_archivos
 
 INBOX = "00_inbox"
 DOCS = "10_docs"
@@ -397,6 +399,59 @@ def validate() -> None:
 
     if con_errores:
         raise typer.Exit(code=1)
+
+
+@app.command("rename")
+@_manejar_errores
+def rename(
+    ruta: Path = typer.Argument(..., help="Archivo o directorio a normalizar"),
+    todos: bool = typer.Option(
+        False, "--all", help="Incluir todos los archivos, no solo PDFs"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Mostrar los cambios sin aplicarlos"
+    ),
+    yes: bool = typer.Option(False, "--yes", help="No pedir confirmación"),
+) -> None:
+    """Limpia nombres de archivo conservando tildes y mayúsculas.
+
+    Elimina caracteres peligrosos, cambia espacios por guiones bajos y recorta
+    '_'/'-' de los extremos. Un directorio procesa solo sus PDFs salvo --all.
+    Los YAML nunca se tocan y las colisiones reciben un sufijo numérico.
+    """
+    if not ruta.exists():
+        raise FileNotFoundError(f"No existe la ruta: {ruta}")
+
+    archivos = seleccionar_archivos(ruta, todos)
+    cambios = planificar(ruta, todos)
+    if not cambios:
+        rich.print("No hay archivos que renombrar.")
+        raise typer.Exit(code=0)
+
+    tabla = Table(title="Renombrar archivos")
+    tabla.add_column("Antes", style="yellow")
+    tabla.add_column("Después", style="green")
+    for origen, destino in cambios:
+        tabla.add_row(escape(origen.name), escape(destino.name))
+    rich.print(tabla)
+
+    sin_cambios = len(archivos) - len(cambios)
+    if dry_run:
+        rich.print(
+            f"[dim]--dry-run: {len(cambios)} cambios pendientes · "
+            f"Sin cambios: {sin_cambios}. No se modificó ningún archivo.[/dim]"
+        )
+        raise typer.Exit(code=0)
+
+    if not yes and not typer.confirm(f"¿Renombrar {len(cambios)} archivos?"):
+        rich.print("[yellow]Cancelado.[/yellow] No se renombró ningún archivo.")
+        raise typer.Exit(code=0)
+
+    for origen, destino in cambios:
+        origen.rename(destino)
+    rich.print(
+        f"[green]Renombrados: {len(cambios)}[/green] · Sin cambios: {sin_cambios}"
+    )
 
 
 _MODELOS_RECOMENDADOS = ("qwen2.5", "llama3")
