@@ -9,6 +9,7 @@ conversion, metadata extraction and assembly to ``core.ingestion``.
 import functools
 import shutil
 import subprocess
+import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List
@@ -19,6 +20,7 @@ import yaml
 from pydantic import ValidationError
 from rich.markup import escape
 from rich.panel import Panel
+from rich.prompt import Prompt
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -532,6 +534,9 @@ def generate_profile(
         def _avanzar(seccion: str, ok: bool) -> None:
             progreso.update(tarea, advance=1)
 
+        def _avisar(mensaje: str) -> None:
+            rich.print(f"[yellow]Aviso:[/yellow] {mensaje}")
+
         secciones, fallos = generar_secciones(
             nombre_entidad,
             contexto,
@@ -539,6 +544,7 @@ def generate_profile(
             on_progress=_avanzar,
             rapido=quick,
             obras_metadatos=obras_metadatos,
+            on_aviso=_avisar,
         )
 
     slug = DocumentoMetadata.generar_id(nombre_entidad)
@@ -564,6 +570,157 @@ def generate_profile(
         for fallo in fallos:
             rich.print(f"[yellow]-[/yellow] {fallo}")
         raise typer.Exit(code=1)
+
+
+def _es_interactivo() -> bool:
+    """True when stdin is attached to an interactive terminal."""
+    return sys.stdin.isatty()
+
+
+def agrupar_por_hash(
+    archivos: List[Path],
+) -> List[tuple[str, List[tuple[DocumentoMetadata, Path]]]]:
+    """Group documents sharing a non-null ``hash_cuerpo`` (2+ per group).
+
+    Documents without valid frontmatter or without a body hash are reported
+    with a yellow warning and skipped instead of aborting the command.
+    """
+    grupos: Dict[str, List[tuple[DocumentoMetadata, Path]]] = {}
+    for archivo in archivos:
+        try:
+            doc = DocumentoMetadata.desde_markdown(
+                archivo.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, ValidationError) as exc:
+            detalle = " ".join(str(exc).split())
+            rich.print(f"[yellow]Omitido:[/yellow] {archivo} ({detalle})")
+            continue
+        if not doc.hash_cuerpo:
+            rich.print(f"[yellow]Omitido:[/yellow] {archivo} (sin hash_cuerpo)")
+            continue
+        grupos.setdefault(doc.hash_cuerpo, []).append((doc, archivo))
+    return [
+        (hash_cuerpo, sorted(filas, key=lambda fila: fila[1].name))
+        for hash_cuerpo, filas in sorted(grupos.items())
+        if len(filas) >= 2
+    ]
+
+
+def _hash_corto(hash_cuerpo: str) -> str:
+    return hash_cuerpo if len(hash_cuerpo) <= 15 else f"{hash_cuerpo[:15]}..."
+
+
+def _linea_archivo(
+    indice: int, doc: DocumentoMetadata, ruta: Path, marca: str
+) -> List[str]:
+    fecha = doc.fecha_creacion.date().isoformat()
+    return [
+        f"{marca} [bold]{indice}[/bold]. {escape(ruta.name)}",
+        f"     Creado: {fecha} · Título: \"{escape(doc.titulo)}\"",
+    ]
+
+
+def _mostrar_plan_grupo(
+    numero: int,
+    hash_cuerpo: str,
+    grupo: List[tuple[DocumentoMetadata, Path]],
+    conservado: Path,
+) -> None:
+    lineas: List[str] = []
+    for indice, (doc, ruta) in enumerate(grupo, start=1):
+        marca = "◉" if ruta == conservado else "○"
+        lineas.extend(_linea_archivo(indice, doc, ruta, marca))
+    rich.print(
+        Panel(
+            "\n".join(lineas),
+            title=f"Grupo {numero} (hash: {_hash_corto(hash_cuerpo)})",
+            subtitle="Plan de deduplicación",
+        )
+    )
+
+
+def _seleccionar_conservado(
+    numero: int,
+    hash_cuerpo: str,
+    grupo: List[tuple[DocumentoMetadata, Path]],
+) -> tuple[DocumentoMetadata, Path]:
+    lineas: List[str] = []
+    for indice, (doc, ruta) in enumerate(grupo, start=1):
+        lineas.extend(_linea_archivo(indice, doc, ruta, "○"))
+    rich.print(
+        Panel(
+            "\n".join(lineas),
+            title=f"Grupo {numero} (hash: {_hash_corto(hash_cuerpo)})",
+            subtitle="Los archivos no seleccionados serán eliminados.",
+        )
+    )
+    eleccion = Prompt.ask(
+        "¿Qué archivo conservar?",
+        choices=[str(indice) for indice in range(1, len(grupo) + 1)],
+        default="1",
+        show_choices=False,
+    )
+    return grupo[int(eleccion) - 1]
+
+
+def _mas_antiguo(
+    grupo: List[tuple[DocumentoMetadata, Path]],
+) -> tuple[DocumentoMetadata, Path]:
+    return min(grupo, key=lambda fila: (fila[0].fecha_creacion, fila[1].name))
+
+
+@app.command("deduplicate")
+@_manejar_errores
+def deduplicate(
+    remove_oldest: bool = typer.Option(
+        False,
+        "--remove-oldest",
+        help="Eliminar duplicados automáticamente (mantener el más antiguo)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Mostrar qué se eliminaría sin hacerlo",
+    ),
+) -> None:
+    """Detecta documentos con el mismo hash_cuerpo y elimina los repetidos."""
+    archivos = _documentos_del_proyecto()
+    grupos = agrupar_por_hash(archivos)
+    if not grupos:
+        rich.print("No hay documentos duplicados.")
+        return
+
+    if not remove_oldest and not _es_interactivo():
+        remove_oldest = True
+
+    eliminados = 0
+    for numero, (hash_cuerpo, grupo) in enumerate(grupos, start=1):
+        if dry_run or remove_oldest:
+            conservado = _mas_antiguo(grupo)
+            _mostrar_plan_grupo(numero, hash_cuerpo, grupo, conservado[1])
+        else:
+            conservado = _seleccionar_conservado(numero, hash_cuerpo, grupo)
+
+        borrados = [ruta for _, ruta in grupo if ruta != conservado[1]]
+        if not dry_run:
+            for ruta in borrados:
+                ruta.unlink()
+        eliminados += len(borrados)
+        if not dry_run:
+            nombres = ", ".join(escape(ruta.name) for ruta in borrados)
+            rich.print(
+                f"[green]Conservado:[/green] {escape(conservado[1].name)} · "
+                f"[red]Eliminados:[/red] {nombres}"
+            )
+
+    restantes = len(_documentos_del_proyecto())
+    if dry_run:
+        rich.print(
+            "Eliminados: 0 archivos · "
+            f"Conservados: {restantes} archivos (--dry-run: no se eliminó nada)"
+        )
+        raise typer.Exit(code=1)
+    rich.print(f"Eliminados: {eliminados} archivos · Conservados: {restantes} archivos")
 
 
 @app.command("validate")

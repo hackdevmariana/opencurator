@@ -177,6 +177,114 @@ def combinar_obras(
     return combinadas
 
 
+MIN_OBRAS_DEDUP = 5
+_AVISO_DEDUP = "No se pudieron deduplicar las obras automáticamente."
+
+
+def prompt_deduplicar_obras(obras: List[Dict[str, str]]) -> str:
+    """Prompt asking the LLM which works are translations of the same book."""
+    listado = "\n".join(
+        f"{indice}. {obra['titulo']}"
+        for indice, obra in enumerate(obras, start=1)
+    )
+    return (
+        "Analiza esta lista de obras y detecta cuáles son traducciones del "
+        "mismo libro.\n"
+        "Devuelve un JSON con pares de duplicados:\n"
+        '{"duplicados": [["título1", "título2"], ...]}\n\n'
+        "Obras:\n"
+        f"{listado}\n\n"
+        'Si no hay duplicados, devuelve {"duplicados": []}. '
+        "Responde ÚNICAMENTE en español."
+    )
+
+
+def _pares_duplicados(datos: Dict[str, object]) -> List[List[str]]:
+    """Validate the ``duplicados`` field of the LLM answer."""
+    crudos = datos.get("duplicados")
+    if crudos is None:
+        raise ValueError("la respuesta no contiene 'duplicados'")
+    if not isinstance(crudos, list):
+        raise ValueError("'duplicados' debe ser una lista")
+    pares: List[List[str]] = []
+    for par in crudos:
+        if not isinstance(par, list):
+            raise ValueError("cada duplicado debe ser una lista de títulos")
+        titulos = [str(titulo).strip() for titulo in par if str(titulo).strip()]
+        if len(titulos) < 2:
+            raise ValueError("cada duplicado debe tener al menos dos títulos")
+        pares.append(titulos)
+    return pares
+
+
+def deduplicar_obras(
+    obras: List[Dict[str, str]],
+    llm: LLMProvider,
+    on_aviso: Optional[Callable[[str], None]] = None,
+) -> List[Dict[str, str]]:
+    """Collapse works the LLM identifies as translations of the same book.
+
+    With fewer than ``MIN_OBRAS_DEDUP`` works the list is returned untouched
+    and no LLM call is made. Pairs are treated as a graph (a chain A~B, B~C
+    collapses all three); each group keeps the first ``origen: metadatos``
+    entry if any, otherwise its first entry, preserving the original order.
+    Any LLM or JSON failure leaves the list unchanged and calls ``on_aviso``.
+    """
+    if len(obras) < MIN_OBRAS_DEDUP:
+        return obras
+
+    try:
+        respuesta = llm.generar(prompt_deduplicar_obras(obras))
+        pares = _pares_duplicados(_parsear_json(respuesta))
+    except Exception:  # la deduplicación es cosmética: nunca aborta el perfil
+        if on_aviso:
+            on_aviso(_AVISO_DEDUP)
+        return obras
+
+    if not pares:
+        return obras
+
+    padre = list(range(len(obras)))
+
+    def _raiz(indice: int) -> int:
+        while padre[indice] != indice:
+            padre[indice] = padre[padre[indice]]
+            indice = padre[indice]
+        return indice
+
+    def _unir(uno: int, otro: int) -> None:
+        raiz_uno, raiz_otro = _raiz(uno), _raiz(otro)
+        if raiz_uno != raiz_otro:
+            padre[raiz_otro] = raiz_uno
+
+    indice_por_slug: Dict[str, int] = {}
+    for indice, obra in enumerate(obras):
+        clave = slugificar(obra["titulo"])
+        if clave:
+            indice_por_slug.setdefault(clave, indice)
+
+    for par in pares:
+        indices = [indice_por_slug.get(slugificar(titulo)) for titulo in par]
+        encontrados = [indice for indice in indices if indice is not None]
+        for extra in encontrados[1:]:
+            _unir(encontrados[0], extra)
+
+    grupos: Dict[int, List[int]] = {}
+    for indice in range(len(obras)):
+        grupos.setdefault(_raiz(indice), []).append(indice)
+
+    conservar: set[int] = set()
+    for indices in grupos.values():
+        metadatos = [
+            indice
+            for indice in indices
+            if obras[indice].get("origen") == "metadatos"
+        ]
+        conservar.add(metadatos[0] if metadatos else min(indices))
+
+    return [obra for indice, obra in enumerate(obras) if indice in conservar]
+
+
 _HUECO_AUTOR = (
     r"(?:[\s-]+(?:(?:[a-z]\.?|"
     + "|".join(sorted(PARTICULAS))
@@ -518,6 +626,17 @@ def _aplicar_obras_metadatos(
         secciones["obras"] = combinadas
 
 
+def _deduplicar_seccion_obras(
+    secciones: Secciones,
+    llm: LLMProvider,
+    on_aviso: Optional[Callable[[str], None]],
+) -> None:
+    """Collapse translation duplicates in the merged works list."""
+    obras = secciones.get("obras")
+    if isinstance(obras, list):
+        secciones["obras"] = deduplicar_obras(obras, llm, on_aviso)
+
+
 def generar_secciones(
     entidad: str,
     contexto: str,
@@ -525,6 +644,7 @@ def generar_secciones(
     on_progress: Optional[Callable[[str, bool], None]] = None,
     rapido: bool = False,
     obras_metadatos: Optional[List[str]] = None,
+    on_aviso: Optional[Callable[[str], None]] = None,
 ) -> tuple[Secciones, List[str]]:
     """Generate the three LLM sections. Returns ``(secciones, fallos)``.
 
@@ -532,13 +652,15 @@ def generar_secciones(
     and reused for every call. A failing section is stored as ``None``
     (rendered as a placeholder) and does not abort the remaining sections.
     ``obras_metadatos`` are merged into the works section as their
-    deterministic base. With ``rapido=True`` a single call produces all three
-    sections.
+    deterministic base and translation duplicates are collapsed afterwards
+    (reporting non-fatal issues through ``on_aviso``). With ``rapido=True`` a
+    single call produces all three sections.
     """
     contexto = truncar_contexto(contexto, limite=LIMITE_CONTEXTO_PERFIL)
     if rapido:
         secciones, fallos = _generar_rapido(entidad, contexto, llm, on_progress)
         _aplicar_obras_metadatos(secciones, obras_metadatos)
+        _deduplicar_seccion_obras(secciones, llm, on_aviso)
         return secciones, fallos
 
     secciones: Secciones = {}
@@ -557,6 +679,7 @@ def generar_secciones(
             on_progress(clave, ok)
 
     _aplicar_obras_metadatos(secciones, obras_metadatos)
+    _deduplicar_seccion_obras(secciones, llm, on_aviso)
     return secciones, fallos
 
 

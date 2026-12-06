@@ -11,6 +11,7 @@ import yaml
 
 from core.generation.glossary import MARCADOR_TRUNCADO
 from core.generation.profile import (
+    MIN_OBRAS_DEDUP,
     PLACEHOLDER,
     SIN_OBRAS,
     TITULOS_GENERICOS,
@@ -21,8 +22,10 @@ from core.generation.profile import (
     buscar_menciones,
     combinar_obras,
     construir_contexto,
+    deduplicar_obras,
     extraer_obras_de_metadatos,
     generar_secciones,
+    prompt_deduplicar_obras,
     prompt_resumen,
     renderizar_markdown,
 )
@@ -525,3 +528,153 @@ def test_menciones_toleran_guiones_equivalentes_a_espacios(tmp_path):
     )
 
     assert len(buscar_menciones("Hans Hermann Hoppe", [doc])) == 1
+
+
+# --- Deduplicación de obras por traducción ---------------------------------
+
+
+class FakeDedupLLM:
+    """Answers the deduplication prompt; counts calls."""
+
+    def __init__(self, respuesta: str = '{"duplicados": []}'):
+        self.respuesta = respuesta
+        self.llamadas = 0
+
+    def generar(self, prompt: str) -> str:
+        self.llamadas += 1
+        return self.respuesta
+
+
+def _cinco_obras():
+    return [
+        {"titulo": "El hombre, la economía y el estado", "origen": "metadatos"},
+        {"titulo": "LA ÉTICA DE LA LIBERTAD", "origen": "metadatos"},
+        {"titulo": "The Ethics of Liberty", "origen": "ia"},
+        {"titulo": "La Gran Depresión", "origen": "metadatos"},
+        {"titulo": "Teoría general del capital", "origen": "metadatos"},
+    ]
+
+
+def test_prompt_deduplicar_obras_lista_titulos_y_pide_json():
+    prompt = prompt_deduplicar_obras(_cinco_obras())
+
+    assert "1. El hombre, la economía y el estado" in prompt
+    assert '{"duplicados": [["título1", "título2"], ...]}' in prompt
+    assert "Responde ÚNICAMENTE en español" in prompt
+
+
+def test_deduplicar_obras_colapsa_traducciones_conservando_orden():
+    llm = FakeDedupLLM(
+        '{"duplicados": [["LA ÉTICA DE LA LIBERTAD", "The Ethics of Liberty"]]}'
+    )
+
+    resultado = deduplicar_obras(_cinco_obras(), llm)
+
+    assert [obra["titulo"] for obra in resultado] == [
+        "El hombre, la economía y el estado",
+        "LA ÉTICA DE LA LIBERTAD",
+        "La Gran Depresión",
+        "Teoría general del capital",
+    ]
+
+
+def test_deduplicar_obras_con_menos_de_cinco_no_llama_al_llm():
+    obras = _cinco_obras()[: MIN_OBRAS_DEDUP - 1]
+    llm = FakeDedupLLM()
+
+    resultado = deduplicar_obras(obras, llm)
+
+    assert resultado == obras
+    assert llm.llamadas == 0
+
+
+def test_deduplicar_obras_prefiere_metadatos_sobre_ia():
+    obras = [
+        {"titulo": "The Ethics of Liberty", "origen": "ia"},
+        {"titulo": "LA ÉTICA DE LA LIBERTAD", "origen": "metadatos"},
+        {"titulo": "La Gran Depresión", "origen": "metadatos"},
+        {"titulo": "Teoría general del capital", "origen": "metadatos"},
+        {"titulo": "El hombre, la economía y el estado", "origen": "metadatos"},
+    ]
+    llm = FakeDedupLLM(
+        '{"duplicados": [["The Ethics of Liberty", "LA ÉTICA DE LA LIBERTAD"]]}'
+    )
+
+    resultado = deduplicar_obras(obras, llm)
+
+    assert {obra["titulo"] for obra in resultado} == {
+        "LA ÉTICA DE LA LIBERTAD",
+        "La Gran Depresión",
+        "Teoría general del capital",
+        "El hombre, la economía y el estado",
+    }
+    assert next(
+        obra for obra in resultado if "ÉTICA" in obra["titulo"]
+    )["origen"] == "metadatos"
+
+
+def test_deduplicar_obras_encadena_pares_transitivos():
+    llm = FakeDedupLLM(
+        '{"duplicados": [["Terapia", "Therapy"], ["Therapy", "Thérapie"]]}'
+    )
+    obras = [
+        {"titulo": "Terapia", "origen": "metadatos"},
+        {"titulo": "Therapy", "origen": "ia"},
+        {"titulo": "Thérapie", "origen": "ia"},
+        {"titulo": "La Gran Depresión", "origen": "metadatos"},
+        {"titulo": "Teoría general del capital", "origen": "metadatos"},
+    ]
+
+    resultado = deduplicar_obras(obras, llm)
+
+    assert [obra["titulo"] for obra in resultado] == [
+        "Terapia",
+        "La Gran Depresión",
+        "Teoría general del capital",
+    ]
+
+
+def test_deduplicar_obras_fallo_del_llm_mantiene_lista_y_avisa():
+    obras = _cinco_obras()
+    avisos: list[str] = []
+
+    resultado = deduplicar_obras(
+        obras, FakeDedupLLM("esto no es JSON"), on_aviso=avisos.append
+    )
+
+    assert resultado == obras
+    assert avisos == ["No se pudieron deduplicar las obras automáticamente."]
+
+
+def test_generar_secciones_deduplica_tras_combinar_obras():
+    class FakeLLMConDedup(FakeLLM):
+        def generar(self, prompt: str) -> str:
+            if "traducciones del mismo libro" in prompt:
+                self.prompts.append(prompt)
+                return '{"duplicados": [["La acción humana", "Human Action"]]}'
+            return super().generar(prompt)
+
+    llm = FakeLLMConDedup()
+    secciones, fallos = generar_secciones(
+        "Mises",
+        "contexto",
+        llm,
+        obras_metadatos=[
+            "Human Action",
+            "La Gran Depresión",
+            "Teoría general del capital",
+            "El hombre, la economía y el estado",
+        ],
+    )
+
+    titulos = [obra["titulo"] for obra in secciones["obras"]]
+    assert titulos == [
+        "Human Action",
+        "La Gran Depresión",
+        "Teoría general del capital",
+        "El hombre, la economía y el estado",
+        "Socialismo",
+    ]
+    assert "La acción humana" not in titulos
+    assert fallos == []
+    assert len(llm.prompts) == 4  # tres secciones + deduplicación
