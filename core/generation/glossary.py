@@ -26,6 +26,14 @@ LIMITE_CONTEXTO = 2000
 MARCADOR_TRUNCADO = "... [contexto truncado]"
 MINIMO_DEFINICION = 20
 
+# Han ideographs (+ extension A), hiragana/katakana and hangul.
+_PATRON_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _contiene_cjk(texto: str) -> bool:
+    """True when the text contains CJK characters (wrong answer language)."""
+    return bool(_PATRON_CJK.search(texto))
+
 
 @dataclass
 class Referencia:
@@ -199,7 +207,9 @@ def prompt_definicion(termino: str, contexto: str) -> str:
         f"{contexto}\n\n"
         "IMPORTANTE: Responde SOLO con la definición en 2 o 3 frases, en texto plano. "
         "Sin preámbulo, sin comillas, sin markdown, sin listas. "
-        "NO uses JSON ni llaves, NO repitas el término como clave."
+        "NO uses JSON ni llaves, NO repitas el término como clave. "
+        "Responde ÚNICAMENTE en español. No uses otros idiomas bajo ninguna "
+        "circunstancia."
     )
 
 
@@ -259,6 +269,10 @@ def generar_definiciones(
             if len(definicion) < MINIMO_DEFINICION:
                 raise ValueError(
                     "la definición devuelta está vacía o es demasiado corta"
+                )
+            if _contiene_cjk(definicion):
+                raise ValueError(
+                    "la definición contiene caracteres CJK (idioma incorrecto)"
                 )
             entrada.definicion = definicion
             ok = True

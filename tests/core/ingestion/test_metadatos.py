@@ -150,18 +150,18 @@ def test_prompt_contains_few_shot_example():
     assert '"titulo": "Título del documento"' in llm.prompts[0]
 
 
-def test_tags_and_concepts_are_slugified():
+def test_tags_slugified_and_concepts_preserve_original_form():
     respuesta = json.dumps(
         {
             "titulo": "Anarcocapitalismo",
             "tags": ["Libertad Económica", "ANARCO-capitalismo"],
             "resumen": "Resumen.",
-            "conceptos": ["Ética Aplicada", "???"],
+            "conceptos": ["Ética Aplicada", "???", "A"],
         }
     )
     resultado = extraer_metadatos("texto", "pdf", FakeLLM(respuesta))
     assert resultado["tags"] == ["libertad-economica", "anarco-capitalismo"]
-    assert resultado["conceptos"] == ["etica-aplicada"]
+    assert resultado["conceptos"] == ["Ética Aplicada"]
 
 
 def test_prompt_contains_anti_noise_instruction():

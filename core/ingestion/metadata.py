@@ -144,9 +144,11 @@ def extraer_metadatos(
 
     _validar_tipos(datos)
     tags = [slug for tag in datos["tags"] if (slug := slugificar(tag))]
-    conceptos = [
-        slug for concepto in datos["conceptos"] if (slug := slugificar(concepto))
-    ]
+    conceptos = []
+    for concepto in datos["conceptos"]:
+        limpio = concepto.strip()
+        if len(slugificar(limpio)) >= 2:
+            conceptos.append(limpio)
     autores = datos.get("autor")
     if isinstance(autores, str):
         autores = [autores]

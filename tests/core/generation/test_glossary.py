@@ -39,6 +39,18 @@ class FakeLLM:
         return "Definición de prueba en dos frases. Segunda frase."
 
 
+class FakeLLMRespuesta:
+    """Always answers with the same text, recording the prompts."""
+
+    def __init__(self, respuesta: str):
+        self.respuesta = respuesta
+        self.prompts: list[str] = []
+
+    def generar(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.respuesta
+
+
 def _doc(
     tmp_path: Path,
     nombre: str,
@@ -424,3 +436,42 @@ def test_formato_cabecera_y_timestamp(tmp_path):
     assert "## Términos" in markdown
     assert "**Referencias:**" in markdown
     assert markdown.endswith("\n")
+
+
+# --- Calidad del encabezado y del idioma ------------------------------------
+
+
+def test_encabezado_usa_la_forma_legible_no_el_slug(tmp_path):
+    doc, ruta = _doc(tmp_path, "a.md", "Doc A", ["Acción humana"])
+
+    entradas = agrupar_conceptos([(doc, ruta)])
+    generar_definiciones(entradas, FakeLLM())
+    markdown = renderizar_markdown(entradas, datetime.now(timezone.utc))
+
+    assert "### Acción humana" in markdown
+    assert "accion-humana" not in markdown
+
+
+def test_prompt_de_definicion_pide_solo_espanol(tmp_path):
+    doc, ruta = _doc(tmp_path, "a.md", "Doc A", ["socialismo"])
+    entradas = agrupar_conceptos([(doc, ruta)])
+    llm = FakeLLM()
+
+    generar_definiciones(entradas, llm)
+
+    assert "Responde ÚNICAMENTE en español" in llm.prompts[0]
+    assert "No uses otros idiomas" in llm.prompts[0]
+
+
+def test_definicion_en_cjk_usa_placeholder_y_reporta_fallo(tmp_path):
+    doc, ruta = _doc(tmp_path, "a.md", "Doc A", ["socialismo"])
+    entradas = agrupar_conceptos([(doc, ruta)])
+    llm = FakeLLMRespuesta(
+        "市场竞争对于企业具有重要影响，这一点在经济学中非常明显。"
+    )
+
+    fallos = generar_definiciones(entradas, llm)
+
+    assert len(fallos) == 1
+    assert entradas[0].definicion == PLACEHOLDER
+    assert len(llm.prompts) == 1  # no hay reintento específico por idioma
