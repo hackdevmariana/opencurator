@@ -1,6 +1,7 @@
 # Roadmap
 
-This document outlines the planned evolution of OpenCurator beyond the MVP.
+This document outlines the evolution of OpenCurator: what is already
+implemented, what comes next, and the long-term vision.
 
 ## Completed (MVP)
 
@@ -13,76 +14,24 @@ This document outlines the planned evolution of OpenCurator beyond the MVP.
 - [x] Slug normalization for tags and concepts
 - [x] Hash-based integrity checking
 - [x] Rich terminal output with progress tables
-- [x] 167+ passing tests
+- [x] 354 passing tests
 
-## Phase 2: Generation Commands (Next)
+## Completed (Post-MVP)
 
-Goal: Transform ingested documents into derived knowledge artifacts.
+- [x] `oc generate glossary` — unified glossary in `_meta/glosario.md`, with
+  `--retry-failed` to regenerate only placeholder definitions
+- [x] `oc generate profile <entity>` — entity profiles from document mentions,
+  including work de-duplication and a `--quick` single-call mode
+- [x] `oc deduplicate` — removes documents that share the same `hash_cuerpo`
+- [x] `oc rename` — filename normalisation with collision-safe numeric suffixes
+- [x] `oc checknames` — interactive review of file names, kept in sync with the
+  frontmatter `id`
+- [x] `oc normalize` — cleanup of artificial line breaks, hyphenated splits and
+  page numbering
+- [x] MCP server (`oc mcp`) — read-only stdio server exposing six query tools
+  over [core query](../openspec/specs/core-query/spec.md)
 
-### oc generate glossary
-
-Extract unified glossary from all documents in 00_inbox/ and 10_docs/.
-
-Output: _meta/glosario.md with terms, definitions, and source references.
-
-Implementation:
-- Read all documents
-- Extract key terms and definitions via LLM
-- Merge duplicates (e.g., "socialism" and "socialismo")
-- Generate Markdown with cross-references
-
-### oc generate profile <entity>
-
-Create a profile for a person, organization, or concept.
-
-Output: _meta/perfiles/<entity>.md with biography, key ideas, related documents.
-
-Implementation:
-- Search all documents for mentions of the entity
-- Extract biographical data and key contributions
-- Generate structured profile with sources
-
-### oc generate faq
-
-Generate frequently asked questions from the knowledge base.
-
-Output: _meta/faq.md with questions, answers, and source references.
-
-Implementation:
-- Analyze document themes and concepts
-- Generate plausible questions a reader might ask
-- Extract answers from documents with citations
-
-## Phase 3: Relationships and Graph
-
-Goal: Build a knowledge graph connecting documents.
-
-### oc generate relations
-
-Detect relationships between documents.
-
-Output: Update relaciones field in each document's YAML.
-
-Implementation:
-- Extract key concepts from each document
-- Compute similarity between documents
-- Suggest typed relationships (relacionado_con, cita, contradice, etc.)
-- Mark as "sugerida" (pending human review)
-
-### oc graph
-
-Visualize the document relationship graph.
-
-Output: Interactive HTML graph or DOT file for Graphviz.
-
-Implementation:
-- Read relaciones from all documents
-- Build adjacency list
-- Render with networkx or pyvis
-
-## Phase 4: API and Scheduler
-
-Goal: Expose OpenCurator as a service for integration with other tools.
+## Pending
 
 ### FastAPI Layer
 
@@ -101,22 +50,28 @@ Implementation:
 - Add rate limiting
 - Generate OpenAPI documentation
 
-### Scheduler
+### oc generate faq
 
-Run batch jobs on a schedule (e.g., nightly).
+Generate frequently asked questions from the knowledge base.
 
-Jobs:
-- Ingest new files from a watched directory
-- Generate glossary, profiles, FAQs
-- Detect relationships between documents
-- Check for expired documents (vigencia.estado = "obsoleto")
+Output: _meta/faq.md with questions, answers, and source references.
 
 Implementation:
-- Use APScheduler or cron
-- Store job history in SQLite
-- Send notifications on completion/error
+- Analyze document themes and concepts
+- Generate plausible questions a reader might ask
+- Extract answers from documents with citations
 
-## Phase 5: Advanced Features
+### oc generate relations
+
+Detect relationships between documents.
+
+Output: Update relaciones field in each document's YAML.
+
+Implementation:
+- Extract key concepts from each document
+- Compute similarity between documents
+- Suggest typed relationships (relacionado_con, cita, contradice, etc.)
+- Mark as "sugerida" (pending human review)
 
 ### oc review
 
@@ -146,6 +101,34 @@ Implementation:
 - Copy to vault with link transformation
 - Generate _meta/dataview-queries.md
 
+## Long-term Vision
+
+### oc graph
+
+Visualize the document relationship graph.
+
+Output: Interactive HTML graph or DOT file for Graphviz.
+
+Implementation:
+- Read relaciones from all documents
+- Build adjacency list
+- Render with networkx or pyvis
+
+### Scheduler
+
+Run batch jobs on a schedule (e.g., nightly).
+
+Jobs:
+- Ingest new files from a watched directory
+- Generate glossary, profiles, FAQs
+- Detect relationships between documents
+- Check for expired documents (vigencia.estado = "obsoleto")
+
+Implementation:
+- Use APScheduler or cron
+- Store job history persistently
+- Send notifications on completion/error
+
 ### Multi-language Support
 
 Support documents in languages other than Spanish.
@@ -159,8 +142,6 @@ Implementation:
 - Add language detection (langdetect or fasttext)
 - Adjust prompts for language-specific extraction
 - Add language field to schema
-
-## Long-term Vision
 
 ### Plugin System
 

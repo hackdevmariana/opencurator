@@ -2,6 +2,8 @@
 
 This document describes the step-by-step process of ingesting a document
 into OpenCurator, from raw file to validated Markdown with YAML frontmatter.
+After ingestion, two curation commands (`oc normalize` and `oc checknames`)
+prepare the documents for review; see [Post-Ingest Curation](#post-ingest-curation).
 
 ## Overview
 
@@ -25,6 +27,12 @@ Raw File (PDF/URL)
     |
     v
 [6. Output] -> 00_inbox/<id>.md
+    |
+    v
+[7. Normalize] -> Clean body (line breaks, hyphenated splits, page numbers)
+    |
+    v
+[8. Checknames] -> Review file names and sync frontmatter ids
 ```
 
 ## Step 1: Conversion
@@ -196,6 +204,61 @@ The to_markdown method:
 2. Wraps it in --- delimiters (frontmatter)
 3. Appends the Markdown body with a # Title heading
 
+## Post-Ingest Curation
+
+Ingestion stores the body exactly as the converter produced it, so PDF
+conversions often keep artificial line breaks and page numbers. Two commands
+clean the project before human review. The normative behaviour of both is
+specified in
+[openspec/specs/cli-layer/spec.md](../openspec/specs/cli-layer/spec.md).
+
+### Stage 7: `oc normalize`
+
+Cleans only the body — the frontmatter is never rewritten and fenced code
+blocks are never modified. Three rules are available:
+
+- Artificial line breaks: joins lines that were split mid-sentence.
+- Hyphenated splits: rejoins words broken as `exam-\nple`.
+- Page numbering: removes lines that consist only of numbers.
+
+`--page-numbering` or `--line-breaks` restrict the run to a single rule;
+`--dry-run` prints a unified diff instead of writing. After rewriting a body,
+the command recalculates `hash_cuerpo`, so the integrity check stays valid.
+Files without valid frontmatter are reported and skipped, and the run ends
+with `Archivos procesados: N · Modificados: M`.
+
+Exit codes: 0 on success, 2 when the path does not exist.
+
+```bash
+oc normalize
+oc normalize 00_inbox/my-document.md
+oc normalize --line-breaks --dry-run
+```
+
+### Stage 8: `oc checknames`
+
+Interactive review of file names, one document at a time, showing a preview
+of the body. For each file the menu offers: keep the current name, rename
+from scratch, edit the current name, skip the file, or quit.
+
+- Rejects empty names, names containing `()[]{}\/#?*:'"<>|`, names ending in
+  a space or an underscore, and (when renaming from scratch) a name equal to
+  the current one.
+- Renames the file and rewrites the frontmatter `id:` so it matches the new
+  slug.
+- `--directory` reviews the direct `.md` children of one directory,
+  `--limit` reviews only the first N files, and `--dry-run` prints the planned
+  changes without touching anything.
+- Requires an interactive terminal.
+
+Exit codes: 0 on normal completion, 2 when there is no interactive terminal,
+the directory does not exist, or `--limit` is lower than 1.
+
+```bash
+oc checknames
+oc checknames --directory 10_docs --limit 5
+```
+
 ## Performance
 
 Typical processing times (Qwen 2.5:7b, 100% GPU):
@@ -237,4 +300,5 @@ A Rich progress table shows the status of each file:
 - Status (success/error)
 
 If one file fails, processing continues with the next file.
-The final summary shows totals (ingested vs errors).
+The final summary shows totals (ingested vs errors), and the command exits
+with code 1 when at least one file failed (code 0 when all succeeded).

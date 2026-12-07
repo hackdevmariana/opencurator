@@ -2,40 +2,60 @@
 
 OpenCurator follows a strict layered architecture where each layer has a single,
 well-defined responsibility. The core principle is separation of concerns:
-the CLI is thin, the core is pure, and the schemas are the contract.
+the interfaces are thin, the core is pure, and the schemas are the contract.
 
 ## Layers
 
 ```text
-+--------------------------------------------------+
-|                   CLI (cli/)                     |
-|  Typer commands, Rich output, file I/O           |
-|  NO business logic here                          |
-+--------------------------------------------------+
-            |
-            v
-+--------------------------------------------------+
-|                  Core (core/)                    |
-|  Pure Python functions: ingestion, metadata,     |
-|  assembly, cleaning, LLM providers               |
-|  Testable without filesystem or network          |
-+--------------------------------------------------+
-            |
-            v
-+--------------------------------------------------+
-|                Schemas (schemas/)                |
-|  Pydantic v2 models: the data contract           |
-|  Extra fields forbidden, strict validation       |
-+--------------------------------------------------+
-            |
-            v
-+--------------------------------------------------+
-|              Storage (filesystem)                |
-|  Markdown + YAML frontmatter (documental truth)  |
-|  SQLite (operational state: jobs, logs)          |
-|  Git (historical truth: who changed what)        |
-+--------------------------------------------------+
++---------------------+   +----------------------+   +---------------------+
+|     CLI (cli/)      |   | MCP (mcp_server/)    |   |   API (future)      |
+| Typer, Rich, file   |   | FastMCP over stdio   |   | FastAPI             |
+| I/O                 |   |                      |   |                     |
+| NO business logic   |   | NO business logic    |   | NO business logic   |
++----------+----------+   +----------+-----------+   +----------+----------+
+           \                         |                          /
+            \                        |                         /
+             +-----------------------+------------------------+
+                                     |
+                                     v
++--------------------------------------------------------------+
+|                       Core (core/)                           |
+|  Pure Python functions: ingestion, metadata, assembly,       |
+|  cleaning, generation, queries, LLM providers                |
+|  Testable without filesystem or network                      |
++--------------------------------------------------------------+
+             |
+             v
++--------------------------------------------------------------+
+|                  Schemas (schemas/)                          |
+|  Pydantic v2 models: the data contract                       |
+|  Extra fields forbidden, strict validation                   |
++--------------------------------------------------------------+
+             |
+             v
++--------------------------------------------------------------+
+|              Storage (filesystem)                            |
+|  Markdown + YAML frontmatter: 00_inbox/ and 10_docs/         |
+|  raw/: audited source text, keyed by SHA-256                 |
+|  _meta/: glossary and profiles                               |
+|  Git: version history of the knowledge base                  |
++--------------------------------------------------------------+
 ```
+
+## The Interface Rule
+
+Interfaces contain no business logic. Every CLI command, MCP tool or API
+endpoint is a thin adapter: it parses its inputs, calls the corresponding
+`core/` function and renders the result. A command, tool or endpoint maps
+1:1 to a core capability — behaviour changes in `core/`, and the interfaces
+only expose it.
+
+The normative behaviour of each interface lives in the OpenSpec records:
+
+- CLI: [openspec/specs/cli-layer/spec.md](../openspec/specs/cli-layer/spec.md)
+- MCP: [openspec/specs/mcp-layer/spec.md](../openspec/specs/mcp-layer/spec.md)
+- Read-only query functions shared by both:
+  [openspec/specs/core-query/spec.md](../openspec/specs/core-query/spec.md)
 
 ## Key Design Decisions
 
@@ -71,15 +91,35 @@ and the document is flagged for re-review.
 ## Module Responsibilities
 
 ### cli/
-- `main.py`: Typer app with commands (init, ingest, validate, setup)
+- `main.py`: Typer app with the commands `setup`, `init`,
+  `ingest pdf/url`, `validate`, `generate glossary/profile`, `normalize`,
+  `checknames`, `deduplicate`, `rename` and `mcp`
 - `config.py`: Loads and validates config.yaml with Pydantic
-- `llm.py`: Factory for LLM providers (Ollama, OpenRouter)
+- `llm.py`: Factory for LLM providers (Ollama, OpenRouter, OpenAI)
+- `rename.py`: Pure filename normalisation helpers used by `oc rename`
 
 ### core/
 - `ingestion/converters.py`: PDF and URL to Markdown conversion
 - `ingestion/metadata.py`: LLM-based metadata extraction
 - `ingestion/assembler.py`: Combines body + metadata into DocumentoMetadata
+- `ingestion/llm_provider.py`: Minimal `LLMProvider` protocol
 - `llm/ollama.py`: Ollama API client with JSON enforcement
+- `cleaning.py`: Body cleanup for `oc normalize` (artificial line breaks,
+  hyphenated splits, page numbering) and `hash_cuerpo` recalculation
+- `generation/glossary.py`: Concept grouping, definition generation and
+  glossary rendering
+- `generation/profile.py`: Mention search, work de-duplication, section
+  generation and profile rendering
+- `query.py`: Pure read-only queries over a project (list, read, search,
+  glossary, profile); no Rich or Typer dependency
+- `names.py`: Shared author-name normalisation (case, accents, middle
+  initials and particles such as "von" or "de")
+
+### mcp_server/
+- `server.py`: `build_server(base)` builds a FastMCP server with six
+  read-only tools; `run(base)` serves it over stdio. Every tool is a thin
+  wrapper over `core.query` and returns errors as strings starting with
+  `Error: ` instead of raising.
 
 ### schemas/
 - `documento.py`: Root model DocumentoMetadata
@@ -126,13 +166,14 @@ User runs: oc ingest pdf document.pdf
 
 - Unit tests for every core function (no filesystem, no network)
 - Integration tests for CLI commands using CliRunner
+- Integration tests for the MCP tools against an in-memory client session
 - Schema tests for every validation rule
 - Fake LLM provider for deterministic metadata extraction tests
-- 167+ passing tests as of MVP completion
+- 354 passing tests as of the current revision
 
 ## Future Extensions
 
 - FastAPI layer exposing the same core functions
 - Scheduler for nightly batch processing
-- Generation commands (glossary, profiles, FAQs)
+- FAQ generation
 - Relationship graph between documents
