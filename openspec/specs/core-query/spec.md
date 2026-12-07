@@ -29,6 +29,30 @@ normalized `entidad` field in the frontmatter of profiles under
 generation); it MUST return the profile Markdown content or `None` only when
 neither matches.
 
+`estadisticas(base)` MUST return a frozen `Estadisticas` dataclass computed
+from `listar_documentos`, `leer_metadatos` and `leer_glosario` containing: the
+total number of valid documents with breakdowns by directory (`por_directorio`
+with the keys `00_inbox` and `10_docs` always present, 0 when empty), by
+`estado_revision` and by `tipo` (observed values only); the top 5 authors by
+number of documents in which they appear; the top 10 concepts with the number
+of documents that contain them; the top 10 tags with the number of documents
+that contain them; a `GlosarioEstadisticas` with the total number of terms and
+the number of definitions equal to the `_(definición no disponible)_`
+placeholder (field `None` when `_meta/glosario.md` does not exist, instead of
+raising); and the number of `*.md` files under `_meta/perfiles/` (0 when the
+directory does not exist). Authors MUST be grouped with `normalizar_autor`
+from `core.names` so that name variants share one entry: each group counts
+each document at most once, its label is the most frequent original form
+across the documents, and ties on that frequency are broken by the first
+appearance in route order (`00_inbox/` first, then `10_docs/`, alphabetical
+within each directory). Concepts and tags MUST be counted exactly as they
+appear in the frontmatter (already slugs), each value counting at most once
+per document. Every ranking MUST be deterministic: count descending, then
+value ascending (the label for authors, the value itself for concepts and
+tags). Documents with invalid frontmatter MUST be skipped as
+`listar_documentos` does, and a missing project MUST still raise
+`FileNotFoundError`.
+
 #### Scenario: listar_documentos returns summaries and skips invalid files
 - **WHEN** the project has two valid documents and one file with invalid frontmatter
 - **THEN** `listar_documentos` returns two summaries ordered by id and does not raise
@@ -68,4 +92,47 @@ neither matches.
 #### Scenario: leer_perfil resolves a name variant
 - **WHEN** only `murray-n-rothbard.md` exists with frontmatter entity `Murray N. Rothbard` and the query is `Murray Rothbard`
 - **THEN** `leer_perfil(base, "Murray Rothbard")` returns that profile's Markdown
+
+#### Scenario: estadisticas aggregates a document fixture
+- **WHEN** a fixture has three valid documents across `00_inbox/` and
+  `10_docs/` with repeated authors plus shared concepts and tags
+- **THEN** `total`, `por_directorio`, `por_estado` and `por_tipo` match the
+  fixture, `autores` starts with the most frequent author group (top 5) and
+  `conceptos`/`tags` are the top 10 with their document counts
+
+#### Scenario: estadisticas groups author name variants
+- **WHEN** two documents list the author `Murray N. Rothbard` and one lists
+  `Murray Rothbard`
+- **THEN** `autores` contains a single entry labelled `Murray N. Rothbard`
+  with a count of 3 documents
+
+#### Scenario: author label ties follow route order
+- **WHEN** two original forms of the same normalized author appear in the
+  same number of documents
+- **THEN** the label is the form whose first document comes first in route
+  order (`00_inbox/` before `10_docs/`, alphabetical within each)
+
+#### Scenario: estadisticas reports glossary placeholders
+- **WHEN** `_meta/glosario.md` has four terms of which one definition is
+  `_(definición no disponible)_`
+- **THEN** `glosario.total_terminos` is 4 and
+  `glosario.definiciones_placeholder` is 1
+
+#### Scenario: estadisticas tolerates a missing glossary
+- **WHEN** `_meta/glosario.md` does not exist
+- **THEN** `estadisticas(base).glosario` is `None` and no exception is raised
+
+#### Scenario: estadisticas counts profiles and tolerates a missing directory
+- **WHEN** `_meta/perfiles/` contains one Markdown file, or does not exist
+- **THEN** `perfiles` is 1 in the first case and 0 in the second
+
+#### Scenario: estadisticas fails without a project
+- **WHEN** neither `00_inbox/` nor `10_docs/` exists under `base`
+- **THEN** `estadisticas(base)` raises `FileNotFoundError` mentioning
+  `oc init`
+
+#### Scenario: rankings are deterministic
+- **WHEN** two entries share the same count
+- **THEN** they are ordered by value ascending, so repeated runs return the
+  same sequence
 
