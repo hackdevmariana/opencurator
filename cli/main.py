@@ -6,6 +6,7 @@ The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
 """
 
+import difflib
 import functools
 import re
 import shutil
@@ -48,6 +49,12 @@ from core.generation.glossary import (
     generar_definiciones,
     parsear_glosario,
     renderizar_markdown,
+)
+from core.cleaning import (
+    _eliminar_paginacion,
+    _unir_lineas,
+    actualizar_hash_cuerpo,
+    limpiar_contenido,
 )
 from core.generation.profile import (
     buscar_menciones,
@@ -875,6 +882,98 @@ def checknames(
     rich.print(f"- Nombres modificados: {modificados}")
     rich.print(f"- Archivos saltados: {saltados}")
     rich.print("═" * 67)
+
+
+@app.command("normalize")
+@_manejar_errores
+def normalize(
+    ruta: Optional[Path] = typer.Argument(
+        None,
+        help="Archivo .md o directorio (por defecto 00_inbox y 10_docs)",
+    ),
+    page_numbering: bool = typer.Option(
+        False,
+        "--page-numbering",
+        help="Solo eliminar la numeración de páginas",
+    ),
+    line_breaks: bool = typer.Option(
+        False,
+        "--line-breaks",
+        help="Solo eliminar los saltos de línea artificiales",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Mostrar los cambios sin modificar archivos",
+    ),
+) -> None:
+    """Limpia saltos de línea artificiales y numeración de páginas."""
+    if ruta is not None:
+        if ruta.is_file():
+            archivos = [ruta]
+        elif ruta.is_dir():
+            archivos = sorted(ruta.glob("*.md"))
+        else:
+            raise FileNotFoundError(f"No existe la ruta '{ruta}'.")
+    else:
+        archivos = _documentos_del_proyecto()
+
+    if not archivos:
+        rich.print("No hay documentos para normalizar.")
+        return
+
+    if page_numbering and not line_breaks:
+        limpiar = _eliminar_paginacion
+    elif line_breaks and not page_numbering:
+        limpiar = _unir_lineas
+    else:
+        limpiar = limpiar_contenido
+
+    procesados = modificados = 0
+    for archivo in archivos:
+        procesados += 1
+        contenido = archivo.read_text(encoding="utf-8")
+        partes = contenido.split("---", 2)
+        if len(partes) < 3:
+            rich.print(
+                f"[yellow]Omitido:[/yellow] {escape(str(archivo))} "
+                "(sin frontmatter válido)"
+            )
+            continue
+
+        cuerpo = partes[2]
+        cuerpo_limpio = limpiar(cuerpo)
+        if cuerpo_limpio == cuerpo.strip():
+            continue
+
+        modificados += 1
+        if dry_run:
+            diff = difflib.unified_diff(
+                cuerpo.strip().splitlines(),
+                cuerpo_limpio.splitlines(),
+                fromfile=archivo.name,
+                tofile=f"{archivo.name} (normalizado)",
+                lineterm="",
+            )
+            rich.print(f"Se normalizaría: {escape(str(archivo))}")
+            rich.print(Panel(escape("\n".join(diff))))
+            continue
+
+        archivo.write_text(
+            partes[0]
+            + "---"
+            + partes[1]
+            + "---\n\n"
+            + cuerpo_limpio
+            + "\n",
+            encoding="utf-8",
+        )
+        actualizar_hash_cuerpo(archivo)
+        rich.print(f"[green]Normalizado:[/green] {escape(str(archivo))}")
+
+    rich.print(
+        f"Archivos procesados: {procesados} · Modificados: {modificados}"
+    )
 
 
 @app.command("deduplicate")
