@@ -1,0 +1,267 @@
+"""Pure query functions over an OpenCurator project.
+
+Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
+
+All functions take ``base: Path`` as the project root and have no dependency
+on Rich or Typer.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional
+
+from core.generation.glossary import EntradaGlosario, parsear_glosario
+from core.names import normalizar_autor
+from schemas.documento import DocumentoMetadata, slugificar
+
+INBOX = "00_inbox"
+DOCS = "10_docs"
+META = "_meta"
+CAMPOS_BUSQUEDA = {"texto", "tags", "conceptos", "autor"}
+
+
+@dataclass(frozen=True)
+class ResumenDocumento:
+    id: str
+    titulo: str
+    tipo: str
+    estado_revision: str
+    ruta_relativa: str
+
+
+@dataclass(frozen=True)
+class ResultadoBusqueda:
+    id: str
+    titulo: str
+    snippet: str
+
+
+def rutas_documentos(base: Path) -> list[Path]:
+    """Markdown files under ``00_inbox/`` and ``10_docs/`` of ``base``."""
+    directorios = [base / INBOX, base / DOCS]
+    if not any(directorio.is_dir() for directorio in directorios):
+        raise FileNotFoundError(
+            "No se encontraron '00_inbox/' ni '10_docs/'. Ejecuta 'oc init' primero."
+        )
+    return [
+        archivo
+        for directorio in directorios
+        if directorio.is_dir()
+        for archivo in sorted(directorio.glob("*.md"))
+    ]
+
+
+def _cargar_documento(ruta: Path) -> tuple[DocumentoMetadata, str] | None:
+    """Return ``(metadata, body)`` or ``None`` when the file is invalid."""
+    try:
+        texto = ruta.read_text(encoding="utf-8")
+        doc = DocumentoMetadata.desde_markdown(texto)
+    except Exception:
+        return None
+    partes = texto.split("---", 2)
+    cuerpo = partes[2].strip() if len(partes) >= 3 else ""
+    return doc, cuerpo
+
+
+def listar_documentos(
+    base: Path, tipo: Optional[str] = None
+) -> list[ResumenDocumento]:
+    """Summaries of valid documents, ordered by id."""
+    resumenes: List[ResumenDocumento] = []
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, _ = cargado
+        if tipo is not None and doc.tipo != tipo:
+            continue
+        resumenes.append(
+            ResumenDocumento(
+                id=doc.id,
+                titulo=doc.titulo,
+                tipo=doc.tipo,
+                estado_revision=doc.revision.estado,
+                ruta_relativa=ruta.relative_to(base).as_posix(),
+            )
+        )
+    return sorted(resumenes, key=lambda item: item.id)
+
+
+def _resolver_documento(
+    base: Path, id_o_nombre: str
+) -> tuple[Path, DocumentoMetadata, str]:
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, cuerpo = cargado
+        if doc.id == id_o_nombre or ruta.stem == id_o_nombre:
+            return ruta, doc, cuerpo
+    raise FileNotFoundError(f"No existe el documento '{id_o_nombre}'.")
+
+
+def leer_documento(base: Path, id_o_nombre: str) -> tuple[DocumentoMetadata, str]:
+    """Return ``(metadata, body)`` for a document resolved by id or stem."""
+    _, doc, cuerpo = _resolver_documento(base, id_o_nombre)
+    return doc, cuerpo
+
+
+def leer_metadatos(base: Path, id_o_nombre: str) -> DocumentoMetadata:
+    """Return validated metadata for a document resolved by id or stem."""
+    _, doc, _ = _resolver_documento(base, id_o_nombre)
+    return doc
+
+
+def _normalizar_con_mapa(texto: str) -> tuple[str, list[int]]:
+    """Casefolded, accent-stripped text plus a map to original indices."""
+    normalizado: List[str] = []
+    indices: List[int] = []
+    for indice, caracter in enumerate(texto):
+        descompuesto = unicodedata.normalize("NFD", caracter)
+        for parte in descompuesto:
+            if unicodedata.category(parte) == "Mn":
+                continue
+            for plegado in parte.casefold():
+                normalizado.append(plegado)
+                indices.append(indice)
+    return "".join(normalizado), indices
+
+
+def _snippet(texto: str, inicio: int, fin: int, radio: int = 100) -> str:
+    desde = max(0, inicio - radio)
+    hasta = min(len(texto), fin + radio)
+    trozo = " ".join(texto[desde:hasta].split())
+    if desde > 0:
+        trozo = "…" + trozo
+    if hasta < len(texto):
+        trozo = trozo + "…"
+    return trozo
+
+
+def _texto_de_campo(doc: DocumentoMetadata, cuerpo: str, campo: str) -> str:
+    if campo == "texto":
+        return f"{doc.titulo}\n{cuerpo}"
+    if campo == "tags":
+        return "\n".join(doc.tags)
+    if campo == "conceptos":
+        return "\n".join(doc.conceptos)
+    if campo == "autor":
+        return "\n".join(doc.autor or [])
+    raise ValueError(
+        f"Campo de búsqueda inválido: '{campo}'. "
+        "Usa: texto, tags, conceptos, autor."
+    )
+
+
+def buscar_documentos(
+    base: Path, consulta: str, campo: str = "texto"
+) -> list[ResultadoBusqueda]:
+    """Find documents matching ``consulta`` in ``campo`` (case/accent insensitive)."""
+    if campo not in CAMPOS_BUSQUEDA:
+        raise ValueError(
+            f"Campo de búsqueda inválido: '{campo}'. "
+            "Usa: texto, tags, conceptos, autor."
+        )
+
+    aguja, _ = _normalizar_con_mapa(consulta)
+    if not aguja:
+        return []
+
+    resultados: List[ResultadoBusqueda] = []
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, cuerpo = cargado
+        haystack_original = _texto_de_campo(doc, cuerpo, campo)
+        haystack, indices = _normalizar_con_mapa(haystack_original)
+        posicion = haystack.find(aguja)
+        if posicion == -1:
+            continue
+        fin_norm = posicion + len(aguja) - 1
+        inicio_orig = indices[posicion]
+        fin_orig = indices[fin_norm] + 1
+        resultados.append(
+            ResultadoBusqueda(
+                id=doc.id,
+                titulo=doc.titulo,
+                snippet=_snippet(haystack_original, inicio_orig, fin_orig),
+            )
+        )
+    return resultados
+
+
+def leer_glosario(base: Path) -> list[EntradaGlosario]:
+    """Glossary entries with the original term title and parsed definition."""
+    ruta = base / META / "glosario.md"
+    if not ruta.exists():
+        raise FileNotFoundError(
+            "No existe '_meta/glosario.md'. Ejecuta 'oc generate glossary' primero."
+        )
+    markdown = ruta.read_text(encoding="utf-8")
+    definiciones = parsear_glosario(markdown)
+
+    titulos_por_slug: dict[str, str] = {}
+    for seccion in re.split(r"^### ", markdown, flags=re.MULTILINE)[1:]:
+        lineas = seccion.splitlines()
+        if not lineas:
+            continue
+        titulo = lineas[0].strip()
+        if titulo:
+            titulos_por_slug.setdefault(slugificar(titulo), titulo)
+
+    entradas: List[EntradaGlosario] = []
+    for clave, definicion in definiciones.items():
+        entradas.append(
+            EntradaGlosario(
+                clave=clave,
+                termino=titulos_por_slug.get(clave, clave),
+                variantes=[],
+                referencias=[],
+                definicion=definicion or None,
+            )
+        )
+    return entradas
+
+
+def _entidad_frontmatter(contenido: str) -> Optional[str]:
+    """Extrae la línea ``entidad:`` del frontmatter YAML inicial."""
+    if not contenido.startswith("---"):
+        return None
+    partes = contenido.split("---", 2)
+    if len(partes) < 3:
+        return None
+    bloque = partes[1]
+    for linea in bloque.splitlines():
+        if linea.lower().startswith("entidad:"):
+            valor = linea.split(":", 1)[1].strip()
+            if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in ('"', "'"):
+                valor = valor[1:-1]
+            return valor.strip() or None
+    return None
+
+
+def leer_perfil(base: Path, entidad_o_slug: str) -> Optional[str]:
+    """Return profile markdown content, or ``None`` when it does not exist.
+
+    Resuelve por slug exacto primero y, si no existe, por coincidencia de la
+    entidad normalizada en el frontmatter de ``_meta/perfiles/``.
+    """
+    perfiles = base / META / "perfiles"
+    slug = DocumentoMetadata.generar_id(entidad_o_slug)
+    ruta = perfiles / f"{slug}.md"
+    if ruta.exists():
+        return ruta.read_text(encoding="utf-8")
+    consulta_norm = normalizar_autor(entidad_o_slug)
+    if not consulta_norm or not perfiles.is_dir():
+        return None
+    for candidato in sorted(perfiles.glob("*.md")):
+        contenido = candidato.read_text(encoding="utf-8")
+        entidad = _entidad_frontmatter(contenido)
+        if entidad and normalizar_autor(entidad) == consulta_norm:
+            return contenido
+    return None

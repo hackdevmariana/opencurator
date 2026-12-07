@@ -1,0 +1,240 @@
+"""Tests for ``core.query``.
+
+Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
+"""
+
+from pathlib import Path
+
+import pytest
+
+from core.generation.glossary import PLACEHOLDER, renderizar_markdown
+from core.generation.profile import renderizar_markdown as renderizar_perfil
+from core.ingestion.assembler import ensamblar_documento
+from core.query import (
+    buscar_documentos,
+    leer_documento,
+    leer_glosario,
+    leer_metadatos,
+    leer_perfil,
+    listar_documentos,
+    rutas_documentos,
+)
+from schemas.documento import DocumentoMetadata
+
+
+def _escribir_doc(
+    directorio: Path,
+    titulo: str,
+    cuerpo: str = "Cuerpo del documento.",
+    tipo: str = "fuente",
+    doc_id: str | None = None,
+    nombre_archivo: str | None = None,
+    tags=None,
+    conceptos=None,
+    autor=None,
+) -> Path:
+    propuestos = {
+        "titulo": titulo,
+        "tags": tags or [],
+        "conceptos": conceptos or [],
+        "resumen": "Resumen.",
+    }
+    if autor:
+        propuestos["autor"] = autor
+    doc = ensamblar_documento(
+        cuerpo,
+        propuestos,
+        {
+            "id": "fuente-origen",
+            "tipo": "pdf",
+            "archivo_original": "origen.pdf",
+        },
+        tipo_documento=tipo,
+    )
+    if doc_id is not None:
+        doc.id = doc_id
+    nombre = nombre_archivo or f"{doc.id}.md"
+    destino = directorio / nombre
+    destino.write_text(doc.to_markdown(cuerpo), encoding="utf-8")
+    return destino
+
+
+@pytest.fixture
+def proyecto(tmp_path: Path) -> Path:
+    (tmp_path / "00_inbox").mkdir()
+    (tmp_path / "10_docs").mkdir()
+    (tmp_path / "_meta").mkdir()
+    return tmp_path
+
+
+def test_rutas_documentos_falla_sin_directorios(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        rutas_documentos(tmp_path)
+
+
+def test_listar_documentos_ordena_y_omite_invalidos(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Beta", doc_id="b-doc")
+    _escribir_doc(proyecto / "10_docs", "Alfa", doc_id="a-doc")
+    (proyecto / "00_inbox" / "roto.md").write_text("sin frontmatter\n")
+
+    resumenes = listar_documentos(proyecto)
+
+    assert [r.id for r in resumenes] == ["a-doc", "b-doc"]
+    assert resumenes[0].titulo == "Alfa"
+    assert resumenes[0].ruta_relativa == "10_docs/a-doc.md"
+    assert resumenes[0].estado_revision == "borrador"
+
+
+def test_listar_documentos_filtra_por_tipo(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Fuente", tipo="fuente")
+    _escribir_doc(proyecto / "10_docs", "Nota", tipo="sintesis")
+
+    resumenes = listar_documentos(proyecto, tipo="fuente")
+
+    assert len(resumenes) == 1
+    assert resumenes[0].tipo == "fuente"
+    assert resumenes[0].id != ""
+
+
+def test_leer_documento_resuelve_por_id_y_por_stem(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Mi documento",
+        cuerpo="Cuerpo completo.",
+        doc_id="mi-doc",
+        nombre_archivo="otro-nombre.md",
+    )
+
+    por_id, cuerpo_id = leer_documento(proyecto, "mi-doc")
+    por_stem, cuerpo_stem = leer_documento(proyecto, "otro-nombre")
+
+    assert por_id.id == "mi-doc"
+    assert por_stem.id == "mi-doc"
+    assert por_id.titulo == por_stem.titulo
+    assert "Cuerpo completo." in cuerpo_id
+    assert cuerpo_id == cuerpo_stem
+
+
+def test_leer_documento_inexistente(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Existe", doc_id="existe")
+
+    with pytest.raises(FileNotFoundError, match="no-existe"):
+        leer_documento(proyecto, "no-existe")
+
+
+def test_leer_metadatos(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Mi documento", doc_id="mi-doc")
+
+    meta = leer_metadatos(proyecto, "mi-doc")
+
+    assert isinstance(meta, DocumentoMetadata)
+    assert meta.id == "mi-doc"
+
+
+def test_buscar_documentos_insensible_a_tildes(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Praxeologia",
+        cuerpo="La acción humana es el punto de partida.",
+        doc_id="mises",
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Otro",
+        cuerpo="Nada relevante aquí.",
+        doc_id="otro",
+    )
+
+    resultados = buscar_documentos(proyecto, "accion")
+
+    assert len(resultados) == 1
+    assert resultados[0].id == "mises"
+    assert "acción" in resultados[0].snippet.lower() or "accion" in resultados[0].snippet.lower()
+
+
+def test_buscar_documentos_por_campo(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Doc tags",
+        doc_id="con-tag",
+        tags=["praxeologia", "economia"],
+    )
+    _escribir_doc(proyecto / "00_inbox", "Doc sin", doc_id="sin-tag", tags=["otro"])
+
+    resultados = buscar_documentos(proyecto, "praxeologia", campo="tags")
+
+    assert [r.id for r in resultados] == ["con-tag"]
+
+
+def test_buscar_documentos_campo_invalido(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Doc", doc_id="doc")
+
+    with pytest.raises(ValueError, match="Campo de búsqueda inválido"):
+        buscar_documentos(proyecto, "x", campo="titulo")
+
+
+def test_leer_glosario_asocia_titulo_por_slug(proyecto: Path):
+    from datetime import datetime, timezone
+    from core.generation.glossary import EntradaGlosario
+
+    entradas = [
+        EntradaGlosario(
+            clave="accion-humana",
+            termino="Acción humana",
+            variantes=[],
+            referencias=[],
+            definicion="Concepto central de la praxeología.",
+        )
+    ]
+    (proyecto / "_meta" / "glosario.md").write_text(
+        renderizar_markdown(entradas, generado_en=datetime(2026, 1, 1, tzinfo=timezone.utc)),
+        encoding="utf-8",
+    )
+
+    glosario = leer_glosario(proyecto)
+
+    assert len(glosario) == 1
+    assert glosario[0].termino == "Acción humana"
+    assert glosario[0].clave == "accion-humana"
+    assert "praxeología" in (glosario[0].definicion or "")
+
+
+def test_leer_glosario_falta(proyecto: Path):
+    with pytest.raises(FileNotFoundError, match="glosario"):
+        leer_glosario(proyecto)
+
+
+def test_leer_perfil_devuelve_contenido_o_none(proyecto: Path):
+    perfiles = proyecto / "_meta" / "perfiles"
+    perfiles.mkdir(parents=True)
+    contenido = "# Ludwig von Mises\n\nPerfil.\n"
+    (perfiles / "ludwig-von-mises.md").write_text(contenido, encoding="utf-8")
+
+    assert leer_perfil(proyecto, "Ludwig von Mises") == contenido
+    assert leer_perfil(proyecto, "Otra") is None
+
+
+def test_leer_perfil_resuelve_variante_de_nombre(proyecto: Path):
+    perfiles = proyecto / "_meta" / "perfiles"
+    perfiles.mkdir(parents=True)
+    contenido = "---\nentidad: Murray N. Rothbard\n---\n\n# Perfil\n"
+    (perfiles / "murray-n-rothbard.md").write_text(contenido, encoding="utf-8")
+
+    assert leer_perfil(proyecto, "Murray Rothbard") == contenido
+
+
+def test_leer_perfil_slug_exacto_tiene_prioridad(proyecto: Path, monkeypatch):
+    perfiles = proyecto / "_meta" / "perfiles"
+    perfiles.mkdir(parents=True)
+    exacto = "---\nentidad: Distinta\n---\n\n# Exacto\n"
+    variante = "---\nentidad: Murray Rothbard\n---\n\n# Variante\n"
+    (perfiles / "murray-rothbard.md").write_text(exacto, encoding="utf-8")
+    (perfiles / "murray-n-rothbard.md").write_text(variante, encoding="utf-8")
+
+    def _no_escanear(*args, **kwargs):
+        raise AssertionError("no debería recorrer directorios cuando el slug exacto existe")
+
+    monkeypatch.setattr(Path, "glob", _no_escanear)
+    monkeypatch.setattr(Path, "iterdir", _no_escanear)
+
+    assert leer_perfil(proyecto, "Murray Rothbard") == exacto

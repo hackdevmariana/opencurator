@@ -353,17 +353,9 @@ app.add_typer(generate_app, name="generate")
 
 def _documentos_del_proyecto() -> List[Path]:
     """Markdown files in 00_inbox/ and 10_docs/, or an actionable error."""
-    directorios = [Path(INBOX), Path(DOCS)]
-    if not any(directorio.is_dir() for directorio in directorios):
-        raise FileNotFoundError(
-            "No se encontraron '00_inbox/' ni '10_docs/'. Ejecuta 'oc init' primero."
-        )
-    return [
-        archivo
-        for directorio in directorios
-        if directorio.is_dir()
-        for archivo in sorted(directorio.glob("*.md"))
-    ]
+    from core.query import rutas_documentos
+
+    return rutas_documentos(Path.cwd())
 
 
 @generate_app.command("glossary")
@@ -1034,16 +1026,9 @@ def deduplicate(
 @_manejar_errores
 def validate() -> None:
     """Valida todos los documentos Markdown de 00_inbox/ y 10_docs/."""
-    directorios = [Path(INBOX), Path(DOCS)]
-    if not any(directorio.is_dir() for directorio in directorios):
-        raise FileNotFoundError(
-            "No se encontraron '00_inbox/' ni '10_docs/'. Ejecuta 'oc init' primero."
-        )
+    from core.query import rutas_documentos
 
-    archivos: List[Path] = []
-    for directorio in directorios:
-        if directorio.is_dir():
-            archivos.extend(sorted(directorio.glob("*.md")))
+    archivos = rutas_documentos(Path.cwd())
 
     tabla = Table(title="Validación de documentos")
     tabla.add_column("Archivo")
@@ -1160,6 +1145,32 @@ def _modelo_recomendado(modelos: List[str]) -> str | None:
             if prefijo in modelo:
                 return modelo
     return modelos[0] if modelos else None
+
+
+@app.command("mcp")
+@_manejar_errores
+def mcp(
+    ruta: Path = typer.Argument(
+        Path("."),
+        help="Ruta al proyecto OpenCurator (por defecto, directorio actual)",
+    ),
+) -> None:
+    """Expone el proyecto como servidor MCP por stdio."""
+    try:
+        from mcp_server.server import run as run_mcp
+    except ImportError:
+        typer.echo(
+            "Error: Falta el extra de MCP. Instala con pip install -e '.[mcp]'",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    base = ruta.resolve()
+    if not base.is_dir():
+        typer.echo(f"Error: No existe la ruta '{ruta}'.", err=True)
+        raise typer.Exit(code=2)
+
+    run_mcp(base)
 
 
 @app.command("setup")

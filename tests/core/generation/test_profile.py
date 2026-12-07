@@ -18,7 +18,6 @@ from core.generation.profile import (
     _es_titulo_valido,
     _limpiar_lista,
     _limpiar_texto,
-    _normalizar_autor,
     buscar_menciones,
     combinar_obras,
     construir_contexto,
@@ -457,21 +456,6 @@ def test_frontmatter_marca_obras_de_metadatos_y_de_ia(tmp_path):
 
 # --- Normalización de autores y matching tolerante --------------------------
 
-
-def test_normalizar_autor_iguala_iniciales_y_particulas():
-    assert _normalizar_autor("Murray N. Rothbard") == "murray rothbard"
-    assert _normalizar_autor("Murray Rothbard") == "murray rothbard"
-    assert _normalizar_autor("Ludwig von Mises") == "ludwig mises"
-    assert _normalizar_autor("Ludwig Mises") == "ludwig mises"
-    assert _normalizar_autor("Friedrich A. Hayek") == "friedrich hayek"
-    assert _normalizar_autor("Jesús Huerta de Soto") == "jesus huerta soto"
-    assert _normalizar_autor("Jesus Huerta Soto") == "jesus huerta soto"
-
-
-def test_normalizar_autor_no_altera_el_nombre_mostrado():
-    nombre = "Murray N. Rothbard"
-    _normalizar_autor(nombre)
-    assert nombre == "Murray N. Rothbard"
 
 
 def test_extraer_obras_encuentra_autor_con_iniciales_o_sin_ellas(tmp_path):

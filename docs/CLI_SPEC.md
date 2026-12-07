@@ -115,6 +115,39 @@ Exit codes:
 - 1: At least one document has validation errors
 - 2: Error (directories not found, permission denied)
 
+### oc mcp [ruta]
+
+Expone el proyecto como servidor MCP de solo lectura por stdio.
+
+```bash
+oc mcp
+oc mcp /ruta/al/proyecto
+```
+
+Behavior:
+- Requiere el extra opcional `mcp`: `pip install -e '.[mcp]'`
+- El extra está acotado a `mcp>=1.2,<2` porque el código usa la API v1 (`mcp.server.fastmcp.FastMCP`), renombrada en mcp 2.x; con v2 el comando fallaría
+- Si el extra no está instalado, imprime un error claro en stderr y sale con código 2
+- No escribe nada en stdout: stdout es el canal del protocolo MCP
+- Registra 6 herramientas de consulta: `list_documents`, `read_document`, `get_document_metadata`, `search_documents`, `get_glossary`, `get_profile`
+
+Ejemplo de configuración de un cliente MCP:
+
+```json
+{
+  "mcpServers": {
+    "opencurator": {
+      "command": "oc",
+      "args": ["mcp", "/ruta/al/proyecto"]
+    }
+  }
+}
+```
+
+Exit codes:
+- 0: El servidor terminó normalmente
+- 2: Error (extra `mcp` no instalado, ruta inexistente)
+
 ## Configuration File (config.yaml)
 
 Structure:

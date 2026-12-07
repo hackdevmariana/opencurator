@@ -25,6 +25,7 @@ from core.generation.glossary import (
     truncar_contexto,
 )
 from core.ingestion.llm_provider import LLMProvider
+from core.names import PARTICULAS, normalizar_autor
 from schemas.documento import DocumentoMetadata, slugificar
 
 PLACEHOLDER = "_(no disponible)_"
@@ -85,24 +86,7 @@ def _normalizar(texto: str) -> str:
     return " ".join(sin_tildes.split())
 
 
-#: Name particles that never distinguish one author from another.
-PARTICULAS = {"von", "de", "del", "la", "el", "y", "van", "der", "los", "las"}
 
-
-def _normalizar_autor(nombre: str) -> str:
-    """Normalize a person name for matching (never for display).
-
-    Lowercases, strips diacritics, drops middle initials/particles and
-    collapses whitespace, so "Murray N. Rothbard" and "Murray Rothbard"
-    compare equal, as do "Ludwig von Mises" and "Ludwig Mises".
-    """
-    if not nombre:
-        return ""
-    n = unicodedata.normalize("NFKD", nombre.lower())
-    n = n.encode("ASCII", "ignore").decode("utf-8")
-    n = re.sub(r"\b[a-z]\.(?=\s|$)|\b[a-z]\b", " ", n)
-    n = " ".join(word for word in n.split() if word not in PARTICULAS)
-    return re.sub(r"\s+", " ", n).strip()
 
 
 def _tokens_autor(normalizado: str) -> set[str]:
@@ -134,21 +118,21 @@ def extraer_obras_de_metadatos(
     ``autor``. Names are compared ignoring diacritics, middle initials and
     particles; generic container titles are discarded.
     """
-    entidad_norm = _normalizar_autor(entidad)
+    entidad_norm = normalizar_autor(entidad)
     if not entidad_norm:
         return []
 
     obras: set[str] = set()
     for doc in documentos:
         if doc.autor and any(
-            _coincide_autor(entidad_norm, _normalizar_autor(autor))
+            _coincide_autor(entidad_norm, normalizar_autor(autor))
             for autor in doc.autor
         ):
             if _es_titulo_valido(doc.titulo):
                 obras.add(doc.titulo)
         for fuente in doc.fuentes:
             if fuente.autor and any(
-                _coincide_autor(entidad_norm, _normalizar_autor(autor))
+                _coincide_autor(entidad_norm, normalizar_autor(autor))
                 for autor in fuente.autor
             ):
                 if _es_titulo_valido(fuente.titulo):
@@ -298,7 +282,7 @@ def _compilar_patron(entidad: str) -> Optional[Pattern[str]]:
     "Murray Rothbard" matches "Murray N. Rothbard", "Ludwig Mises" matches
     "Ludwig von Mises" and hyphens/spaces are interchangeable between tokens.
     """
-    normalizada = _normalizar_autor(entidad)
+    normalizada = normalizar_autor(entidad)
     tokens = [
         re.escape(token) for token in re.split(r"[\s-]+", normalizada) if token
     ]
