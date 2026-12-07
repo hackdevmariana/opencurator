@@ -7,12 +7,13 @@ conversion, metadata extraction and assembly to ``core.ingestion``.
 """
 
 import functools
+import re
 import shutil
 import subprocess
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import rich
 import typer
@@ -55,7 +56,7 @@ from core.generation.profile import (
     generar_secciones,
     renderizar_markdown as renderizar_perfil,
 )
-from schemas.documento import DocumentoMetadata
+from schemas.documento import DocumentoMetadata, slugificar
 
 from .config import (
     CONFIG_FILENAME,
@@ -66,7 +67,7 @@ from .config import (
     load_config,
 )
 from .llm import crear_llm
-from .rename import planificar, seleccionar_archivos
+from .rename import CARACTERES_PELIGROSOS, planificar, seleccionar_archivos
 
 INBOX = "00_inbox"
 DOCS = "10_docs"
@@ -667,6 +668,213 @@ def _mas_antiguo(
     grupo: List[tuple[DocumentoMetadata, Path]],
 ) -> tuple[DocumentoMetadata, Path]:
     return min(grupo, key=lambda fila: (fila[0].fecha_creacion, fila[1].name))
+
+
+OPCIONES_CHECKNAMES = (
+    "Mantener nombre actual",
+    "Cambiar nombre completamente",
+    "Modificar nombre actual",
+    "Saltar este archivo",
+    "Salir del comando",
+)
+
+
+def _vista_contenido(ruta: Path, lineas: int) -> str:
+    """Body without frontmatter, limited to ``lineas`` lines."""
+    texto = ruta.read_text(encoding="utf-8")
+    partes = texto.split("---", 2)
+    cuerpo = partes[2] if len(partes) == 3 else texto
+    todas = cuerpo.strip("\n").splitlines()
+    vista = "\n".join(todas[:lineas])
+    if len(todas) > lineas:
+        vista += "\n…"
+    return vista or "(documento vacío)"
+
+
+def _quitar_extension_md(nombre: str) -> str:
+    return nombre[:-3] if nombre.lower().endswith(".md") else nombre
+
+
+def _validar_nombre(
+    nombre: str, actual: Optional[str] = None, permitir_igual: bool = False
+) -> Optional[str]:
+    """Return an error message for an unusable file stem, or ``None``."""
+    if not nombre.strip():
+        return "el nombre no puede estar vacío"
+    if CARACTERES_PELIGROSOS.search(nombre):
+        return "el nombre contiene caracteres no permitidos"
+    if nombre.endswith(" ") or nombre.endswith("_"):
+        return "el nombre no puede terminar en espacio ni en guion bajo"
+    if actual is not None and nombre == actual and not permitir_igual:
+        return "el nuevo nombre es igual al actual"
+    return None
+
+
+def _id_frontmatter(texto: str) -> Optional[str]:
+    """Read the ``id`` field from a document's frontmatter, if present."""
+    partes = texto.split("---", 2)
+    if len(partes) != 3:
+        return None
+    for linea in partes[1].splitlines():
+        if linea.strip().startswith("id:"):
+            return linea.split(":", 1)[1].strip()
+    return None
+
+
+def _actualizar_id_frontmatter(ruta: Path, nuevo_id: str) -> bool:
+    """Rewrite the frontmatter ``id:`` so it matches the renamed file."""
+    texto = ruta.read_text(encoding="utf-8")
+    partes = texto.split("---", 2)
+    if len(partes) != 3:
+        return False
+    bloque, reemplazos = re.subn(
+        r"(?m)^id:.*$", f"id: {nuevo_id}", partes[1], count=1
+    )
+    if not reemplazos:
+        return False
+    ruta.write_text(
+        partes[0] + "---" + bloque + "---" + partes[2], encoding="utf-8"
+    )
+    return True
+
+
+def _solicitar_destino(
+    origen: Path, actual: str, cambiar: bool
+) -> Optional[Path]:
+    """Ask for a target path; ``None`` means keep the current name."""
+    while True:
+        if cambiar:
+            respuesta = Prompt.ask("Nuevo nombre (sin extensión .md)")
+        else:
+            respuesta = Prompt.ask(f"Nombre actual: {actual}", default=actual)
+        stem = _quitar_extension_md(respuesta)
+        error = _validar_nombre(
+            stem, actual=actual, permitir_igual=not cambiar
+        )
+        if error:
+            rich.print(f"[red]Error:[/red] {error}")
+            continue
+        if stem == actual:
+            return None
+        destino = origen.with_name(f"{stem}.md")
+        if destino.exists():
+            confirmacion = Prompt.ask(
+                f"{escape(destino.name)} ya existe, ¿sobrescribir?",
+                choices=["s", "n"],
+                default="n",
+            )
+            if confirmacion != "s":
+                continue
+        return destino
+
+
+@app.command("checknames")
+@_manejar_errores
+def checknames(
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Mostrar los cambios sin renombrar archivos",
+    ),
+    directory: Optional[Path] = typer.Option(
+        None,
+        "--directory",
+        help="Revisar solo los .md de este directorio",
+    ),
+    limit: Optional[int] = typer.Option(
+        None,
+        "--limit",
+        help="Revisar solo los primeros N archivos",
+    ),
+) -> None:
+    """Revisa y renombra a mano los documentos del proyecto."""
+    if not _es_interactivo():
+        rich.print(
+            "[red]Error:[/red] checknames necesita un terminal interactivo "
+            "para mostrar el menú. Ejecútalo directamente en tu terminal."
+        )
+        raise typer.Exit(code=2)
+
+    if directory is not None:
+        if not directory.is_dir():
+            raise FileNotFoundError(f"No existe el directorio '{directory}'.")
+        archivos = sorted(directory.glob("*.md"))
+    else:
+        archivos = _documentos_del_proyecto()
+
+    if limit is not None:
+        if limit < 1:
+            raise ValueError("--limit debe ser 1 o mayor.")
+        archivos = archivos[:limit]
+
+    if not archivos:
+        rich.print("No hay documentos para revisar.")
+        return
+
+    lineas = max(1, shutil.get_terminal_size().lines - 10)
+    revisados = mantenidos = cambiados = modificados = saltados = 0
+
+    for ruta in archivos:
+        revisados += 1
+        rich.print("═" * 67)
+        rich.print(f"[bold]Archivo:[/bold] {escape(ruta.name)}")
+        rich.print("═" * 67)
+        rich.print(Panel(_vista_contenido(ruta, lineas)))
+        for indice, texto in enumerate(OPCIONES_CHECKNAMES, start=1):
+            rich.print(escape(f"[{indice}] {texto}"))
+        opcion = Prompt.ask(
+            "Opción", choices=["1", "2", "3", "4", "5"], show_choices=False
+        )
+
+        if opcion == "1":
+            mantenidos += 1
+            continue
+        if opcion == "4":
+            saltados += 1
+            continue
+        if opcion == "5":
+            break
+
+        id_actual = _id_frontmatter(ruta.read_text(encoding="utf-8")) or "(sin id)"
+        destino = _solicitar_destino(ruta, ruta.stem, cambiar=opcion == "2")
+        if destino is None:
+            mantenidos += 1
+            continue
+
+        nuevo_id = slugificar(destino.stem)
+        if opcion == "2":
+            cambiados += 1
+        else:
+            modificados += 1
+
+        if dry_run:
+            rich.print(
+                f"[yellow]Se renombraría:[/yellow] {escape(ruta.name)} → "
+                f"{escape(destino.name)}"
+            )
+            rich.print(
+                "[yellow]Se actualizaría también el id del frontmatter:"
+                f"[/yellow] {escape(id_actual)} → {escape(nuevo_id)}"
+            )
+            continue
+
+        if destino.exists():
+            destino.unlink()
+        ruta.rename(destino)
+        _actualizar_id_frontmatter(destino, nuevo_id)
+        rich.print(
+            f"[green]Renombrado:[/green] {escape(ruta.name)} → "
+            f"{escape(destino.name)}"
+        )
+
+    rich.print("═" * 67)
+    rich.print("Resumen:")
+    rich.print(f"- Archivos revisados: {revisados}")
+    rich.print(f"- Nombres mantenidos: {mantenidos}")
+    rich.print(f"- Nombres cambiados: {cambiados}")
+    rich.print(f"- Nombres modificados: {modificados}")
+    rich.print(f"- Archivos saltados: {saltados}")
+    rich.print("═" * 67)
 
 
 @app.command("deduplicate")
