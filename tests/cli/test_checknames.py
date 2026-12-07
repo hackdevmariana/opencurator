@@ -248,3 +248,57 @@ def test_actualizar_id_sin_frontmatter_no_falla(tmp_path: Path):
 
     assert _actualizar_id_frontmatter(ruta, "otro") is False
     assert ruta.read_text(encoding="utf-8") == "Sin frontmatter.\n"
+
+
+def test_vista_contenido_sin_frontmatter_y_truncada(tmp_path: Path):
+    from cli.main import _vista_contenido
+
+    suelto = tmp_path / "suelto.md"
+    suelto.write_text("Linea uno\nLinea dos\nLinea tres\n", encoding="utf-8")
+
+    assert _vista_contenido(suelto, 10) == "Linea uno\nLinea dos\nLinea tres"
+    assert _vista_contenido(suelto, 2) == "Linea uno\nLinea dos\n…"
+
+
+def test_muestra_nombre_y_cuerpo_del_archivo(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Documento A")
+
+    resultado = runner.invoke(app, ["checknames", "--limit", "1"], input="1\n")
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Archivo:" in resultado.output
+    assert "documento-a.md" in resultado.output
+    assert "Cuerpo del documento Documento A." in resultado.output
+    assert "[1] Mantener nombre actual" in resultado.output
+    assert "[5] Salir del comando" in resultado.output
+
+
+def test_opcion_4_salta_el_archivo(runner, proyecto):
+    doc = _escribir_doc(proyecto / "00_inbox", "Documento A")
+
+    resultado = runner.invoke(app, ["checknames", "--limit", "1"], input="4\n")
+
+    assert resultado.exit_code == 0, resultado.output
+    assert doc.exists()
+    assert "Archivos saltados: 1" in resultado.output
+    assert "Nombres mantenidos: 0" in resultado.output
+
+
+def test_opcion_5_sale_y_muestra_resumen(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Documento A")
+    _escribir_doc(proyecto / "00_inbox", "Documento B")
+
+    resultado = runner.invoke(app, ["checknames"], input="5\n")
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Archivos revisados: 1" in resultado.output
+    assert "Resumen:" in resultado.output
+
+
+def test_directory_inexistente_sale_con_dos(runner, proyecto):
+    resultado = runner.invoke(
+        app, ["checknames", "--directory", "no_existe"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "no_existe" in resultado.output
