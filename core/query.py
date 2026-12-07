@@ -1,6 +1,7 @@
 """Pure query functions over an OpenCurator project.
 
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
+Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -10,11 +11,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
-from core.generation.glossary import EntradaGlosario, parsear_glosario
+from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
 from schemas.documento import DocumentoMetadata, slugificar
 
@@ -38,6 +40,25 @@ class ResultadoBusqueda:
     id: str
     titulo: str
     snippet: str
+
+
+@dataclass(frozen=True)
+class GlosarioEstadisticas:
+    total_terminos: int
+    definiciones_placeholder: int
+
+
+@dataclass(frozen=True)
+class Estadisticas:
+    total: int
+    por_directorio: dict[str, int]
+    por_estado: dict[str, int]
+    por_tipo: dict[str, int]
+    autores: tuple[tuple[str, int], ...]
+    conceptos: tuple[tuple[str, int], ...]
+    tags: tuple[tuple[str, int], ...]
+    glosario: GlosarioEstadisticas | None
+    perfiles: int
 
 
 def rutas_documentos(base: Path) -> list[Path]:
@@ -265,3 +286,96 @@ def leer_perfil(base: Path, entidad_o_slug: str) -> Optional[str]:
         if entidad and normalizar_autor(entidad) == consulta_norm:
             return contenido
     return None
+
+
+def _conteo_por_documento(valores: Iterable[str]) -> Counter[str]:
+    """Count each non-empty value at most once (the caller passes one document)."""
+    return Counter(valor for valor in dict.fromkeys(valores) if valor)
+
+
+def _top(conteo: Counter[str], limite: int) -> tuple[tuple[str, int], ...]:
+    """Rank by count descending and value ascending."""
+    return tuple(
+        sorted(conteo.items(), key=lambda item: (-item[1], item[0]))[:limite]
+    )
+
+
+def _estadisticas_autores(
+    base: Path, resumenes: list[ResumenDocumento]
+) -> tuple[tuple[str, int], ...]:
+    """Group author variants with ``normalizar_autor`` over documents in route order."""
+    grupos: dict[str, dict] = {}
+    for indice, resumen in enumerate(resumenes):
+        doc = leer_metadatos(base, resumen.id)
+        for posicion, forma in enumerate(dict.fromkeys(doc.autor or [])):
+            if not forma:
+                continue
+            clave = normalizar_autor(forma)
+            if not clave:
+                continue
+            grupo = grupos.setdefault(
+                clave, {"documentos": set(), "formas": Counter(), "primeras": {}}
+            )
+            grupo["documentos"].add(resumen.id)
+            grupo["formas"][forma] += 1
+            grupo["primeras"].setdefault(forma, (indice, posicion))
+
+    filas: list[tuple[str, int]] = []
+    for grupo in grupos.values():
+        formas: Counter[str] = grupo["formas"]
+        maxima = max(formas.values())
+        candidatas = [forma for forma, veces in formas.items() if veces == maxima]
+        etiqueta = min(candidatas, key=lambda forma: grupo["primeras"][forma])
+        filas.append((etiqueta, len(grupo["documentos"])))
+    return tuple(sorted(filas, key=lambda fila: (-fila[1], fila[0]))[:5])
+
+
+def _estadisticas_glosario(base: Path) -> GlosarioEstadisticas | None:
+    if not (base / META / "glosario.md").exists():
+        return None
+    entradas = leer_glosario(base)
+    return GlosarioEstadisticas(
+        total_terminos=len(entradas),
+        definiciones_placeholder=sum(
+            1 for entrada in entradas if (entrada.definicion or "").strip() == PLACEHOLDER
+        ),
+    )
+
+
+def estadisticas(base: Path) -> Estadisticas:
+    """Pure aggregate metrics for the OpenCurator project rooted at ``base``."""
+    resumenes = listar_documentos(base)
+    por_directorio = {INBOX: 0, DOCS: 0}
+    for resumen in resumenes:
+        directorio = resumen.ruta_relativa.partition("/")[0]
+        if directorio in por_directorio:
+            por_directorio[directorio] += 1
+
+    conceptos: Counter[str] = Counter()
+    tags: Counter[str] = Counter()
+    # listar_documentos orders by id; metrics that break ties by route order
+    # need the original 00_inbox/ then 10_docs/ sequence.
+    por_ruta = sorted(resumenes, key=lambda resumen: resumen.ruta_relativa)
+    for resumen in por_ruta:
+        doc = leer_metadatos(base, resumen.id)
+        conceptos.update(_conteo_por_documento(doc.conceptos))
+        tags.update(_conteo_por_documento(doc.tags))
+
+    perfiles_dir = base / META / "perfiles"
+    perfiles = (
+        sum(1 for _ in perfiles_dir.glob("*.md")) if perfiles_dir.is_dir() else 0
+    )
+
+    return Estadisticas(
+        total=len(resumenes),
+        por_directorio=por_directorio,
+        por_estado=dict(
+            sorted(Counter(r.estado_revision for r in resumenes).items())
+        ),
+        por_tipo=dict(sorted(Counter(r.tipo for r in resumenes).items())),
+        autores=_estadisticas_autores(base, por_ruta),
+        conceptos=_top(conceptos, 10),
+        tags=_top(tags, 10),
+        glosario=_estadisticas_glosario(base),
+        perfiles=perfiles,
+    )

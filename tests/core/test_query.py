@@ -1,17 +1,26 @@
 """Tests for ``core.query``.
 
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
+Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from core.generation.glossary import PLACEHOLDER, renderizar_markdown
+from core.generation.glossary import (
+    EntradaGlosario,
+    PLACEHOLDER,
+    renderizar_markdown,
+)
 from core.generation.profile import renderizar_markdown as renderizar_perfil
 from core.ingestion.assembler import ensamblar_documento
 from core.query import (
+    Estadisticas,
+    GlosarioEstadisticas,
     buscar_documentos,
+    estadisticas,
     leer_documento,
     leer_glosario,
     leer_metadatos,
@@ -32,6 +41,7 @@ def _escribir_doc(
     tags=None,
     conceptos=None,
     autor=None,
+    estado: str = "borrador",
 ) -> Path:
     propuestos = {
         "titulo": titulo,
@@ -53,6 +63,7 @@ def _escribir_doc(
     )
     if doc_id is not None:
         doc.id = doc_id
+    doc.revision.estado = estado
     nombre = nombre_archivo or f"{doc.id}.md"
     destino = directorio / nombre
     destino.write_text(doc.to_markdown(cuerpo), encoding="utf-8")
@@ -238,3 +249,116 @@ def test_leer_perfil_slug_exacto_tiene_prioridad(proyecto: Path, monkeypatch):
     monkeypatch.setattr(Path, "iterdir", _no_escanear)
 
     assert leer_perfil(proyecto, "Murray Rothbard") == exacto
+
+
+def _escribir_glosario(proyecto: Path, cantidad: int = 4, placeholder: int = 1) -> Path:
+    entradas = [
+        EntradaGlosario(
+            clave=f"termino-{indice}",
+            termino=f"Término {indice}",
+            variantes=[],
+            referencias=[],
+            definicion=(
+                PLACEHOLDER
+                if indice == placeholder
+                else f"Definición {indice} con texto suficiente."
+            ),
+        )
+        for indice in range(1, cantidad + 1)
+    ]
+    destino = proyecto / "_meta" / "glosario.md"
+    destino.write_text(
+        renderizar_markdown(
+            entradas, generado_en=datetime(2026, 1, 1, tzinfo=timezone.utc)
+        ),
+        encoding="utf-8",
+    )
+    return destino
+
+
+def test_estadisticas_agrega_documentos_glosario_y_perfiles(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Primero",
+        doc_id="a-doc",
+        nombre_archivo="aa-primero.md",
+        autor=["Murray N. Rothbard", "Ludwig von Mises"],
+        tags=["economia", "praxeologia"],
+        conceptos=["accion-humana", "metodo"],
+        tipo="fuente",
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Segundo",
+        doc_id="b-doc",
+        nombre_archivo="bb-segundo.md",
+        autor=["Murray N. Rothbard", "Ludwig von Mises"],
+        tags=["economia"],
+        conceptos=["accion-humana"],
+        tipo="fuente",
+        estado="pendiente_revision",
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Tercero",
+        doc_id="c-doc",
+        nombre_archivo="cc-tercero.md",
+        autor=["Murray Rothbard"],
+        tags=["metodo"],
+        conceptos=["metodo"],
+        tipo="sintesis",
+    )
+    _escribir_glosario(proyecto)
+    perfiles = proyecto / "_meta" / "perfiles"
+    perfiles.mkdir()
+    (perfiles / "murray-rothbard.md").write_text("# Perfil\n", encoding="utf-8")
+
+    stats = estadisticas(proyecto)
+
+    assert isinstance(stats, Estadisticas)
+    assert stats.total == 3
+    assert stats.por_directorio == {"00_inbox": 2, "10_docs": 1}
+    assert stats.por_estado == {"borrador": 2, "pendiente_revision": 1}
+    assert stats.por_tipo == {"fuente": 2, "sintesis": 1}
+    assert stats.autores == (("Murray N. Rothbard", 3), ("Ludwig von Mises", 2))
+    assert stats.conceptos == (("accion-humana", 2), ("metodo", 2))
+    assert stats.tags == (("economia", 2), ("metodo", 1), ("praxeologia", 1))
+    assert stats.glosario == GlosarioEstadisticas(
+        total_terminos=4, definiciones_placeholder=1
+    )
+    assert stats.perfiles == 1
+    assert estadisticas(proyecto) == stats
+
+
+def test_estadisticas_etiqueta_autor_en_empate_sigue_orden_de_rutas(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Primero",
+        doc_id="aa-primero",
+        nombre_archivo="aa-primero.md",
+        autor=["Murray Rothbard"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Segundo",
+        doc_id="bb-segundo",
+        nombre_archivo="bb-segundo.md",
+        autor=["Murray N. Rothbard"],
+    )
+
+    assert estadisticas(proyecto).autores == (("Murray Rothbard", 2),)
+
+
+def test_estadisticas_tolera_glosario_y_perfiles_ausentes(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Único", doc_id="unico")
+
+    stats = estadisticas(proyecto)
+
+    assert stats.glosario is None
+    assert stats.perfiles == 0
+    assert stats.total == 1
+
+
+def test_estadisticas_falla_sin_proyecto(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        estadisticas(tmp_path)

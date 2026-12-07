@@ -300,6 +300,67 @@ Exit codes:
 - 1: Duplicates found but nothing was removed (`--dry-run`)
 - 2: Error (execution error)
 
+### oc search <consulta> [--campo CAMPO] [--limite N]
+
+Searches the documents in 00_inbox/ and 10_docs/. Matching is delegated to
+`core.query.buscar_documentos`; the CLI only formats the result.
+
+```bash
+oc search "cálculo económico"
+oc search "rothbard" --campo autor
+oc search "economía" --limite 5
+```
+
+Options:
+- `--campo`: `texto` (default), `tags`, `conceptos` or `autor`. Values are
+  passed to core unchanged; an invalid value fails with core's error message
+- `--limite`: maximum number of rows to display (default 20). It does not
+  change the reported total; values below 1 are an error
+
+Behavior:
+- Searches case- and accent-insensitively through core
+- Displays a Rich table with the columns `id`, `titulo` and `snippet`; the
+  snippet is the one produced by core, without extra truncation
+- Ends with `Coincidencias: N`, where `N` is the total number of matches before
+  applying `--limite`
+- With no matches, prints the empty table, `(sin coincidencias)` and
+  `Coincidencias: 0`
+
+Exit codes:
+- 0: Matches found, or no matches
+- 2: Error (invalid `--campo`, `--limite` below 1, or project directories not
+  found — run `oc init` first)
+
+### oc stats
+
+Shows project metrics. It takes no arguments, reads no `config.yaml` and never
+calls the LLM: all computation is delegated to `core.query.estadisticas()`.
+
+```bash
+oc stats
+```
+
+Behavior:
+- Renders four Rich panels: `Documentos`, `Autores`, `Conceptos y tags` and
+  `Glosario y perfiles`
+- `Documentos` shows `Total: N` and the breakdowns `Por directorio` (always
+  including `00_inbox` and `10_docs`), `Por estado` and `Por tipo`
+- `Autores` shows the top 5 authors with their document counts. Name variants
+  are grouped by normalized name and the label is the most frequent original
+  form; frequency ties use the first appearance in route order
+- `Conceptos y tags` shows the top 10 concepts and top 10 tags, each with the
+  number of documents containing it
+- `Glosario y perfiles` shows `Términos: N`,
+  `Definiciones placeholder: M` and `Perfiles: P`. When `_meta/glosario.md` is
+  missing, prints the yellow warning
+  `Aviso: no existe '_meta/glosario.md'; se omite el bloque del glosario.`,
+  omits the two glossary lines and still shows `Perfiles`
+- A missing `_meta/perfiles/` directory is reported as `Perfiles: 0`
+
+Exit codes:
+- 0: Success, including an empty project or a missing glossary
+- 2: Error (project directories not found — run `oc init` first)
+
 ### oc mcp [ruta]
 
 Exposes the project as a read-only MCP server over stdio.

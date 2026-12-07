@@ -20,6 +20,7 @@ import rich
 import typer
 import yaml
 from pydantic import ValidationError
+from rich.console import Group
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
@@ -56,6 +57,7 @@ from core.cleaning import (
     actualizar_hash_cuerpo,
     limpiar_contenido,
 )
+from core.query import Estadisticas, buscar_documentos, estadisticas
 from core.generation.profile import (
     buscar_menciones,
     construir_contexto as construir_contexto_perfil,
@@ -1053,6 +1055,117 @@ def validate() -> None:
 
     if con_errores:
         raise typer.Exit(code=1)
+
+
+@app.command("search")
+@_manejar_errores
+def search(
+    consulta: str = typer.Argument(..., help="Texto a buscar en los documentos"),
+    campo: str = typer.Option(
+        "texto", "--campo", help="Campo: texto, tags, conceptos o autor"
+    ),
+    limite: int = typer.Option(20, "--limite", help="Máximo de filas a mostrar"),
+) -> None:
+    """Busca documentos con core.query y muestra los resultados."""
+    if limite < 1:
+        raise ValueError("--limite debe ser 1 o mayor.")
+
+    resultados = buscar_documentos(Path.cwd(), consulta, campo=campo)
+
+    tabla = Table(title="Resultados de búsqueda")
+    tabla.add_column("id")
+    tabla.add_column("titulo")
+    tabla.add_column("snippet")
+    for resultado in resultados[:limite]:
+        tabla.add_row(
+            escape(resultado.id),
+            escape(resultado.titulo),
+            escape(resultado.snippet),
+        )
+    rich.print(tabla)
+    if not resultados:
+        rich.print("(sin coincidencias)")
+    rich.print(f"Coincidencias: [bold]{len(resultados)}[/bold]")
+
+
+def _tabla_conteo(titulo: str, valores: dict[str, int], columna: str) -> Table:
+    tabla = Table(title=titulo, box=None)
+    tabla.add_column(columna)
+    tabla.add_column("Documentos", justify="right")
+    for valor, cantidad in sorted(valores.items()):
+        tabla.add_row(escape(str(valor)), str(cantidad))
+    return tabla
+
+
+def _tabla_top(
+    titulo: str | None, filas: tuple[tuple[str, int], ...], columna: str
+) -> Table:
+    tabla = Table(title=titulo, box=None)
+    tabla.add_column(columna)
+    tabla.add_column("Documentos", justify="right")
+    for valor, cantidad in filas:
+        tabla.add_row(escape(valor), str(cantidad))
+    return tabla
+
+
+def _panel_documentos(datos: Estadisticas) -> Panel:
+    return Panel(
+        Group(
+            f"Total: [bold]{datos.total}[/bold]",
+            _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
+            _tabla_conteo("Por estado", datos.por_estado, "Estado"),
+            _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),
+        ),
+        title="Documentos",
+        expand=False,
+    )
+
+
+def _panel_autores(datos: Estadisticas) -> Panel:
+    return Panel(
+        _tabla_top(None, datos.autores, "Autor"),
+        title="Autores",
+        expand=False,
+    )
+
+
+def _panel_conceptos_tags(datos: Estadisticas) -> Panel:
+    return Panel(
+        Group(
+            _tabla_top("Conceptos", datos.conceptos, "Concepto"),
+            _tabla_top("Tags", datos.tags, "Tag"),
+        ),
+        title="Conceptos y tags",
+        expand=False,
+    )
+
+
+def _panel_glosario_perfiles(datos: Estadisticas) -> Panel:
+    lineas: List[str] = []
+    if datos.glosario is not None:
+        lineas.append(f"Términos: [bold]{datos.glosario.total_terminos}[/bold]")
+        lineas.append(
+            "Definiciones placeholder: "
+            f"[bold]{datos.glosario.definiciones_placeholder}[/bold]"
+        )
+    lineas.append(f"Perfiles: [bold]{datos.perfiles}[/bold]")
+    return Panel("\n".join(lineas), title="Glosario y perfiles", expand=False)
+
+
+@app.command("stats")
+@_manejar_errores
+def stats() -> None:
+    """Muestra métricas del proyecto sin leer config.yaml ni usar el LLM."""
+    datos = estadisticas(Path.cwd())
+    if datos.glosario is None:
+        rich.print(
+            "[yellow]Aviso: no existe '_meta/glosario.md'; "
+            "se omite el bloque del glosario.[/yellow]"
+        )
+    rich.print(_panel_documentos(datos))
+    rich.print(_panel_autores(datos))
+    rich.print(_panel_conceptos_tags(datos))
+    rich.print(_panel_glosario_perfiles(datos))
 
 
 @app.command("rename")
