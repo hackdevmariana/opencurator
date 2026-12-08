@@ -194,11 +194,33 @@ Mises" and "Mises". It MUST ALSO discard generic
 container titles: a title that is null, shorter than 5 characters, or whose
 trimmed lowercase form belongs to a blacklist of generic titles (such as
 `Título del documento`, `Introducción`, `Prefacio`, `Prólogo`, `Sin título`,
-`Untitled`, `Documento` or `Archivo`) MUST NOT become a work. The works section
+`Untitled`, `Documento` or `Archivo`) MUST NOT become a work. The same title
+validation MUST apply to every LLM work: a title that is null, shorter than 5
+characters or in the generic blacklist MUST be discarded silently before the
+merge, so LLM works MUST NOT introduce generic container titles that the
+metadata path would reject.
+
+Every LLM work MUST ALSO pass an authorship cross-check against the
+knowledge-base documents. `_verificar_autoria(entidad, titulo, documentos)`
+MUST compare `slugificar(titulo)` with the slug of each document `titulo`; when
+a document matches and its `autor` includes the entity (normalized with
+`normalizar_autor`, using the same token-subset matching described above), the
+work MUST be kept; when a document matches and its `autor` does not include the
+entity, the work MUST be discarded; when a matching document has no `autor`
+(absent or empty), the work MUST be kept because authorship cannot be verified;
+when no document matches, the work MUST be kept because the work may be real.
+Discards MUST be silent: no warning, no section failure and no change to the
+exit code. When the documents are not provided, the authorship check MUST be
+skipped and the LLM works MUST only go through the title validation.
+
+The works section
 MUST combine the
 metadata works (base, `origen: metadatos`) with the LLM works (`origen: ia`)
 without duplicating any work, comparing by slug key and keeping the metadata
-entry on collision. After that merge, when the works list has at least 5
+entry on collision. When the LLM works are all discarded and the metadata
+works are empty, the section MUST show the `SIN_OBRAS` placeholder instead of
+the unfiltered LLM list.
+After that merge, when the works list has at least 5
 entries, a single LLM call MUST detect titles that are translations of the same
 book and MUST keep one entry per group, preferring the entry with
 `origen: metadatos` and otherwise the first entry in the original order while
@@ -262,6 +284,26 @@ fails, the metadata works MUST still be rendered.
 - **WHEN** a document whose `titulo` is `Título del documento` lists the entity
   in `autor`
 - **THEN** `extraer_obras_de_metadatos` does not include that title
+
+#### Scenario: generic LLM titles are discarded
+- **WHEN** the LLM returns `Título del documento` as a work
+- **THEN** that title is not part of the works section, no warning is shown and
+  the section does not count as a failure
+
+#### Scenario: LLM works by another author are discarded
+- **WHEN** the knowledge base has a document titled `Monarquía, Democracia y
+  Orden natural` authored by Hans-Hermann Hoppe and the LLM returns it as a
+  work of Mises
+- **THEN** that title is discarded while works attributable to Mises are kept
+
+#### Scenario: unverifiable LLM works are kept
+- **WHEN** an LLM work's title does not match any document title in the
+  knowledge base
+- **THEN** the work is kept because its authorship cannot be disproved
+
+#### Scenario: works from documents without author are kept
+- **WHEN** an LLM work's title matches a document that has no `autor`
+- **THEN** the work is kept because authorship cannot be verified
 
 #### Scenario: LLM and metadata works are merged without duplicates
 - **WHEN** the metadata already contains a work that the LLM also returns
