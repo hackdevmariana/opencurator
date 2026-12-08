@@ -1,6 +1,7 @@
 """Root schema: DocumentoMetadata.
 
 Spec: openspec/changes/add-root-document-schema/specs/documento-schema/spec.md
+Spec: openspec/changes/add-note-command/specs/documento-schema/spec.md
 Normative reference: docs/DATA_MODEL.md (Root Model: DocumentoMetadata)
 """
 
@@ -60,6 +61,15 @@ class DependenciaDocumento(BaseModel):
         return v
 
 
+class Nota(BaseModel):
+    """A short annotation attached to a document (one ``notas`` entry)."""
+
+    model_config = {"extra": "forbid"}
+
+    fecha: str  # ISO 8601 UTC timestamp
+    contenido: str = Field(min_length=1)
+
+
 class DocumentoMetadata(BaseModel):
     """Root metadata model of a document (frontmatter contract)."""
 
@@ -91,6 +101,9 @@ class DocumentoMetadata(BaseModel):
     autor: Optional[List[str]] = None
     conceptos: List[str] = Field(default_factory=list)
     relaciones: List[RelacionMetadata] = Field(default_factory=list)
+
+    # Notes
+    notas: List[Nota] = Field(default_factory=list)
 
     # Governance
     revision: RevisionMetadata = Field(default_factory=RevisionMetadata)

@@ -1,6 +1,7 @@
 """OpenCurator command-line interface.
 
 Spec: openspec/changes/add-cli-layer/specs/cli-layer/spec.md
+Spec: openspec/changes/add-note-command/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -57,7 +58,7 @@ from core.cleaning import (
     actualizar_hash_cuerpo,
     limpiar_contenido,
 )
-from core.query import Estadisticas, buscar_documentos, estadisticas
+from core.query import Estadisticas, añadir_nota, buscar_documentos, estadisticas
 from core.generation.profile import (
     buscar_menciones,
     construir_contexto as construir_contexto_perfil,
@@ -1091,6 +1092,28 @@ def search(
     rich.print(f"Coincidencias: [bold]{len(resultados)}[/bold]")
 
 
+@app.command("note")
+@_manejar_errores
+def note(
+    documento: Optional[str] = typer.Argument(
+        None, help="Documento destino (id o nombre de archivo)"
+    ),
+    contenido: Optional[str] = typer.Argument(None, help="Texto de la nota"),
+    archivo: Optional[Path] = typer.Option(
+        None, "--file", help="Leer el contenido de la nota desde un archivo"
+    ),
+) -> None:
+    """Añade una nota a un documento delegando en core.query."""
+    if documento is None:
+        documento = Prompt.ask("Documento:")
+    if archivo is not None:
+        contenido = archivo.read_text(encoding="utf-8")
+    elif contenido is None:
+        contenido = Prompt.ask("Nota:")
+    añadir_nota(Path.cwd(), documento, contenido)
+    rich.print(f"Nota añadida a {escape(documento)}")
+
+
 def _tabla_conteo(titulo: str, valores: dict[str, int], columna: str) -> Table:
     tabla = Table(title=titulo, box=None)
     tabla.add_column(columna)
@@ -1115,6 +1138,7 @@ def _panel_documentos(datos: Estadisticas) -> Panel:
     return Panel(
         Group(
             f"Total: [bold]{datos.total}[/bold]",
+            f"Notas totales: [bold]{datos.notas_totales}[/bold]",
             _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
             _tabla_conteo("Por estado", datos.por_estado, "Estado"),
             _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),

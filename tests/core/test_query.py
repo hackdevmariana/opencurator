@@ -2,6 +2,7 @@
 
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
+Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 """
 
 from datetime import datetime, timezone
@@ -19,11 +20,13 @@ from core.ingestion.assembler import ensamblar_documento
 from core.query import (
     Estadisticas,
     GlosarioEstadisticas,
+    añadir_nota,
     buscar_documentos,
     estadisticas,
     leer_documento,
     leer_glosario,
     leer_metadatos,
+    leer_notas,
     leer_perfil,
     listar_documentos,
     rutas_documentos,
@@ -362,3 +365,76 @@ def test_estadisticas_tolera_glosario_y_perfiles_ausentes(proyecto: Path):
 def test_estadisticas_falla_sin_proyecto(tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="oc init"):
         estadisticas(tmp_path)
+
+
+# --- Notas -----------------------------------------------------------------
+
+
+def test_anadir_nota_agrega_y_preserva_el_cuerpo(proyecto: Path):
+    ruta = _escribir_doc(
+        proyecto / "00_inbox", "Mi documento", doc_id="mi-doc"
+    )
+    _, cuerpo_antes = leer_documento(proyecto, "mi-doc")
+
+    añadir_nota(proyecto, "mi-doc", "revisar página 12")
+
+    doc, cuerpo_despues = leer_documento(proyecto, "mi-doc")
+    assert cuerpo_despues == cuerpo_antes
+    assert len(doc.notas) == 1
+    assert doc.notas[0].contenido == "revisar página 12"
+    assert doc.notas[0].fecha.endswith("+00:00")
+    assert ruta.read_text(encoding="utf-8").startswith("---")
+
+
+def test_anadir_nota_doc_desconocido(proyecto: Path):
+    with pytest.raises(FileNotFoundError, match="No existe el documento"):
+        añadir_nota(proyecto, "inexistente", "algo")
+
+
+def test_anadir_nota_contenido_vacio_no_modifica(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Mi documento", doc_id="mi-doc")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="vacío"):
+        añadir_nota(proyecto, "mi-doc", "   ")
+
+    assert ruta.read_text(encoding="utf-8") == antes
+
+
+def test_leer_notas_devuelve_orden_y_lista_vacia(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Mi documento", doc_id="mi-doc")
+
+    assert leer_notas(proyecto, "mi-doc") == []
+
+    añadir_nota(proyecto, "mi-doc", "primera")
+    añadir_nota(proyecto, "mi-doc", "segunda")
+
+    assert [nota.contenido for nota in leer_notas(proyecto, "mi-doc")] == [
+        "primera",
+        "segunda",
+    ]
+
+
+def test_buscar_documentos_encuentra_contenido_de_nota(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Mi documento",
+        cuerpo="Sin coincidencia.",
+        doc_id="mi-doc",
+    )
+    añadir_nota(proyecto, "mi-doc", "obiter dictum")
+
+    resultados = buscar_documentos(proyecto, "obiter dictum")
+
+    assert [resultado.id for resultado in resultados] == ["mi-doc"]
+    assert "obiter dictum" in resultados[0].snippet
+
+
+def test_estadisticas_cuenta_notas(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    _escribir_doc(proyecto / "10_docs", "Beta", doc_id="beta")
+    añadir_nota(proyecto, "alfa", "una")
+    añadir_nota(proyecto, "beta", "dos")
+    añadir_nota(proyecto, "beta", "tres")
+
+    assert estadisticas(proyecto).notas_totales == 3

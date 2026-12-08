@@ -364,3 +364,44 @@ def test_autor_roundtrips_through_frontmatter():
 def test_non_list_autor_is_rejected():
     with pytest.raises(ValidationError):
         _minima(autor="Friedrich A. Hayek")
+
+
+# --- Requirement: notas list of Nota records -------------------------------
+
+
+def test_notas_defaults_to_empty_list():
+    assert _minima().notas == []
+
+
+def test_nota_roundtrips_through_frontmatter():
+    doc = _minima(
+        notas=[
+            {"fecha": "2026-12-08T10:00:00+00:00", "contenido": "revisar página 12"},
+            {"fecha": "2026-12-08T11:00:00+00:00", "contenido": "contrastar fuente"},
+        ]
+    )
+    leido = DocumentoMetadata.desde_markdown(doc.to_markdown("# Cuerpo"))
+    assert [(nota.fecha, nota.contenido) for nota in leido.notas] == [
+        ("2026-12-08T10:00:00+00:00", "revisar página 12"),
+        ("2026-12-08T11:00:00+00:00", "contrastar fuente"),
+    ]
+
+
+def test_empty_note_content_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(notas=[{"fecha": "2026-12-08T10:00:00+00:00", "contenido": ""}])
+    assert "at least 1 character" in str(exc.value)
+
+
+def test_unknown_note_fields_are_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(
+            notas=[
+                {
+                    "fecha": "2026-12-08T10:00:00+00:00",
+                    "contenido": "algo",
+                    "autor": "ana",
+                }
+            ]
+        )
+    assert "Extra inputs are not permitted" in str(exc.value)

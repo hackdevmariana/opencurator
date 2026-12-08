@@ -2,6 +2,7 @@
 
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
+Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -13,12 +14,13 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional
 
 from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
-from schemas.documento import DocumentoMetadata, slugificar
+from schemas.documento import DocumentoMetadata, Nota, slugificar
 
 INBOX = "00_inbox"
 DOCS = "10_docs"
@@ -59,6 +61,7 @@ class Estadisticas:
     tags: tuple[tuple[str, int], ...]
     glosario: GlosarioEstadisticas | None
     perfiles: int
+    notas_totales: int
 
 
 def rutas_documentos(base: Path) -> list[Path]:
@@ -137,6 +140,26 @@ def leer_metadatos(base: Path, id_o_nombre: str) -> DocumentoMetadata:
     return doc
 
 
+def leer_notas(base: Path, id_o_nombre: str) -> list[Nota]:
+    """Return the document's notes in stored order (``[]`` when it has none)."""
+    _, doc, _ = _resolver_documento(base, id_o_nombre)
+    return list(doc.notas)
+
+
+def añadir_nota(base: Path, id_o_nombre: str, contenido: str) -> None:
+    """Append a note with the current UTC timestamp, preserving the body."""
+    if not contenido.strip():
+        raise ValueError("El contenido de la nota no puede estar vacío.")
+    ruta, doc, cuerpo = _resolver_documento(base, id_o_nombre)
+    doc.notas.append(
+        Nota(fecha=datetime.now(timezone.utc).isoformat(), contenido=contenido)
+    )
+    texto = doc.to_frontmatter()
+    if cuerpo:
+        texto += f"\n{cuerpo}\n"
+    ruta.write_text(texto, encoding="utf-8")
+
+
 def _normalizar_con_mapa(texto: str) -> tuple[str, list[int]]:
     """Casefolded, accent-stripped text plus a map to original indices."""
     normalizado: List[str] = []
@@ -165,7 +188,9 @@ def _snippet(texto: str, inicio: int, fin: int, radio: int = 100) -> str:
 
 def _texto_de_campo(doc: DocumentoMetadata, cuerpo: str, campo: str) -> str:
     if campo == "texto":
-        return f"{doc.titulo}\n{cuerpo}"
+        partes = [doc.titulo, cuerpo]
+        partes.extend(nota.contenido for nota in doc.notas)
+        return "\n".join(partes)
     if campo == "tags":
         return "\n".join(doc.tags)
     if campo == "conceptos":
@@ -353,6 +378,7 @@ def estadisticas(base: Path) -> Estadisticas:
 
     conceptos: Counter[str] = Counter()
     tags: Counter[str] = Counter()
+    notas_totales = 0
     # listar_documentos orders by id; metrics that break ties by route order
     # need the original 00_inbox/ then 10_docs/ sequence.
     por_ruta = sorted(resumenes, key=lambda resumen: resumen.ruta_relativa)
@@ -360,6 +386,7 @@ def estadisticas(base: Path) -> Estadisticas:
         doc = leer_metadatos(base, resumen.id)
         conceptos.update(_conteo_por_documento(doc.conceptos))
         tags.update(_conteo_por_documento(doc.tags))
+        notas_totales += len(doc.notas)
 
     perfiles_dir = base / META / "perfiles"
     perfiles = (
@@ -378,4 +405,5 @@ def estadisticas(base: Path) -> Estadisticas:
         tags=_top(tags, 10),
         glosario=_estadisticas_glosario(base),
         perfiles=perfiles,
+        notas_totales=notas_totales,
     )

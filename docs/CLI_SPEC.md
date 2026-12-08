@@ -319,6 +319,8 @@ Options:
 
 Behavior:
 - Searches case- and accent-insensitively through core
+- For the default `texto` field, matching covers the document title, body and
+  the content of every note
 - Displays a Rich table with the columns `id`, `titulo` and `snippet`; the
   snippet is the one produced by core, without extra truncation
 - Ends with `Coincidencias: N`, where `N` is the total number of matches before
@@ -330,6 +332,36 @@ Exit codes:
 - 0: Matches found, or no matches
 - 2: Error (invalid `--campo`, `--limite` below 1, or project directories not
   found — run `oc init` first)
+
+### oc note [documento] [contenido] [--file RUTA]
+
+Appends a note to a document. Persistence is delegated to
+`core.query.añadir_nota`; the note is stored in the document's frontmatter
+with a UTC ISO-8601 timestamp. The command reads no `config.yaml` and never
+calls the LLM.
+
+```bash
+oc note mi-doc "revisar página 12"
+oc note mi-doc --file anotacion.txt
+oc note
+```
+
+Arguments and options:
+- `documento`: document id or file stem. When omitted, prompted as `Documento:`
+- `contenido`: note text. When omitted, prompted as `Nota:`
+- `--file`: read the note content from a UTF-8 text file (takes precedence over
+  `contenido`)
+
+Behavior:
+- Prints `Nota añadida a <documento>` on success
+- Notes accumulate across invocations in the order they are added
+- Note content is searchable with `oc search --campo texto` (the default) and
+  counted in `oc stats` as `Notas totales`
+
+Exit codes:
+- 0: Note appended
+- 2: Error (empty content, unknown document, unreadable `--file`, or project
+  directories not found — run `oc init` first)
 
 ### oc stats
 
@@ -343,8 +375,9 @@ oc stats
 Behavior:
 - Renders four Rich panels: `Documentos`, `Autores`, `Conceptos y tags` and
   `Glosario y perfiles`
-- `Documentos` shows `Total: N` and the breakdowns `Por directorio` (always
-  including `00_inbox` and `10_docs`), `Por estado` and `Por tipo`
+- `Documentos` shows `Total: N`, `Notas totales: M` and the breakdowns `Por
+  directorio` (always including `00_inbox` and `10_docs`), `Por estado` and
+  `Por tipo`
 - `Autores` shows the top 5 authors with their document counts. Name variants
   are grouped by normalized name and the label is the most frequent original
   form; frequency ties use the first appearance in route order

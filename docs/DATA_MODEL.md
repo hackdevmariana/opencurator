@@ -40,6 +40,9 @@ DocumentoMetadata (root)
 │   ├── conceptos[] (original form; slug is only the grouping key)
 │   └── relaciones[] (list of RelacionMetadata)
 │
+├── Notes
+│   └── notas[] (list of Nota)
+│
 ├── Governance
 │   ├── revision (RevisionMetadata)
 │   └── vigencia (VigenciaMetadata)
@@ -260,6 +263,18 @@ class RelacionMetadata(BaseModel):
     origen: Literal["humano", "ia", "sistema"] = "ia"
 ```
 
+### Nota
+A short annotation attached to a document. Notes are stored in the document's
+own frontmatter so they travel and version with the file.
+
+```python
+class Nota(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    fecha: str  # ISO 8601 UTC timestamp
+    contenido: str  # Non-empty
+```
+
 ### ArgumentoMetadata (optional)
 For dialectical documents following scholastic structure.
 
@@ -313,7 +328,10 @@ class DocumentoMetadata(BaseModel):
     autor: Optional[List[str]] = None  # Authors extracted at document level
     conceptos: List[str] = Field(default_factory=list)
     relaciones: List[RelacionMetadata] = Field(default_factory=list)
-    
+
+    # Notes
+    notas: List[Nota] = Field(default_factory=list)
+
     # Specialized (only one should be present based on tipo)
     argumento: Optional[ArgumentoMetadata] = None
     perfil: Optional[PerfilMetadata] = None

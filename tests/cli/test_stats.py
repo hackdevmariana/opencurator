@@ -177,3 +177,18 @@ def test_stats_sin_proyecto_falla(runner, sin_proyecto):
     assert resultado.exit_code == 2
     assert "Error:" in resultado.output
     assert "oc init" in resultado.output
+
+
+def test_stats_muestra_notas_totales(runner, proyecto):
+    from core.query import añadir_nota
+
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+    _escribir_doc(proyecto / "10_docs", "Beta", "beta")
+    añadir_nota(proyecto, "alfa", "primera")
+    añadir_nota(proyecto, "beta", "segunda")
+    añadir_nota(proyecto, "beta", "tercera")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Notas totales: 3" in resultado.output
