@@ -405,3 +405,33 @@ def test_unknown_note_fields_are_rejected():
             ]
         )
     assert "Extra inputs are not permitted" in str(exc.value)
+
+
+# --- Requirement: optional chapter provenance fields ------------------------
+
+
+def test_chapter_provenance_defaults_to_none():
+    doc = _minima()
+    assert doc.libro_original is None
+    assert doc.numero_capitulo is None
+
+
+def test_chapter_provenance_round_trips_through_markdown():
+    doc = _minima(libro_original="la-accion-humana", numero_capitulo=3)
+
+    recuperado = DocumentoMetadata.desde_markdown(doc.to_markdown("Cuerpo."))
+
+    assert recuperado.libro_original == "la-accion-humana"
+    assert recuperado.numero_capitulo == 3
+
+
+def test_chapter_number_below_one_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(numero_capitulo=0)
+    assert "greater than or equal to 1" in str(exc.value)
+
+
+def test_unknown_chapter_field_is_still_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(capitulo_padre="x")
+    assert "Extra inputs are not permitted" in str(exc.value)

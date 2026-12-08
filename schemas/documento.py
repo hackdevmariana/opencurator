@@ -105,6 +105,10 @@ class DocumentoMetadata(BaseModel):
     # Notes
     notas: List[Nota] = Field(default_factory=list)
 
+    # Chapter provenance (set when a document is split into chapters)
+    libro_original: Optional[str] = None
+    numero_capitulo: Optional[int] = Field(default=None, ge=1)
+
     # Governance
     revision: RevisionMetadata = Field(default_factory=RevisionMetadata)
     vigencia: VigenciaMetadata = Field(default_factory=VigenciaMetadata)
