@@ -22,3 +22,18 @@
 
 - [x] 4.1 `pytest tests/ -q` en verde
 - [x] 4.2 `openspec validate add-review-works --strict` en verde
+
+## 5. Corrección de autores mal registrados (bug fix)
+
+- [x] 5.1 `cli/main.py`: menú de 5 opciones con `3` Corregir ✓ condicional (solo si hay obras `✓`) y repintado del grupo tras corrección
+- [x] 5.2 `specs/cli-layer/spec.md`: menú actualizado y escenario de corrección
+- [x] 5.3 `tests/cli/test_review_works.py`: test de corrección + ajuste de inputs renumerados
+- [x] 5.4 `pytest tests/cli/test_review_works.py -v` y `pytest tests/ -q` en verde
+
+## 6. Corrección masiva por grupo (simplificación de la opción 3)
+
+- [x] 6.1 `cli/main.py`: opción 3 pide solo «Nuevo autor:» y reescribe todas las obras del grupo, con mensaje `✓ N obra(s) actualizada(s)`
+- [x] 6.2 `specs/cli-layer/spec.md`: requirement y escenario de corrección en lote
+- [x] 6.3 `design.md`: decisión 4 y 5 actualizadas
+- [x] 6.4 `tests/cli/test_review_works.py`: test actualizado + test de grupo persistente con múltiples obras
+- [x] 6.5 `pytest tests/cli/test_review_works.py -v` y `pytest tests/ -q` en verde

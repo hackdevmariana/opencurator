@@ -17,17 +17,27 @@ the row count and MUST NOT enter the interactive mode. With `--dry-run` the
 command MUST only display the works and MUST NOT modify any file. In
 interactive mode (neither `--export-csv` nor `--dry-run`) the command MUST
 iterate the author groups in core order, and before painting each group MUST
-re-read the inventory so previous assignments are reflected; for each group
-it MUST display its works with the state `✓` when the work has a recorded
-author and `?` when it has none, then offer the numbered menu `1` Confirmar
-todas las marcadas con ✓, `2` Asignar autor a una obra marcada con ?, `3`
-Saltar este autor and `4` Salir; option 2 MUST be offered only when the group
-has `?` works. Option 2 MUST ask for the work by number and then for the new
-author with `Prompt.ask`, MUST leave the file untouched on blank input, and
-on a value MUST rewrite only that document's frontmatter with
+re-read the inventory so previous assignments and corrections are reflected;
+for each group it MUST display its works with the state `✓` when the work has
+a recorded author and `?` when it has none, then offer the numbered menu `1`
+Confirmar todas las marcadas con ✓, `2` Asignar autor a una obra sin autor
+(?), `3` Corregir autor de todas las obras de este grupo, `4` Saltar este
+autor and `5` Salir; option 2 MUST be offered only when the group has `?`
+works and option 3 MUST be offered only when the group has works with a
+recorded author. Option 2 MUST ask for the work by number (restricted to `?`
+works) and then for the new author with `Prompt.ask`, and on a value MUST
+rewrite only that document's frontmatter with
 `model_copy(update={"autor": [nuevo]})` while preserving the Markdown body
-unchanged. Options 1 and 3 MUST advance to the next author without writing
-and option 4 MUST end the command. Confirmation MUST NOT persist any state.
+unchanged. Option 3 MUST ask only for the new author with `Prompt.ask` (no
+work selection) and on a value MUST rewrite every work of the group with
+`model_copy(update={"autor": [nuevo]})` while preserving each Markdown body
+unchanged, then print a confirmation naming the number of updated works
+(singular for exactly one). Both options MUST leave every file untouched on
+blank input. After a successful correction (option 3) the command MUST
+re-read the inventory and repaint the same author group while it still
+exists; a successful assignment (option 2) MUST advance to the next author.
+Options 1 and 4 MUST advance to the next author without writing and option 5
+MUST end the command. Confirmation MUST NOT persist any state.
 An empty project MUST print a no-works message and exit 0. An uninitialized
 project MUST surface the usual `oc init` error with exit code 2, and a failed
 export or rewrite MUST surface as a red error with exit code 2 and no
@@ -57,8 +67,12 @@ traceback.
 - **WHEN** the interactive mode offers the `desconocido` group and the user picks option 2, work `1` and the author `Ludwig von Mises`
 - **THEN** that document's `autor` becomes `["Ludwig von Mises"]`, its Markdown body is preserved, and the exit code is 0
 
-#### Scenario: blank author cancels the assignment
-- **WHEN** the interactive assignment prompt receives empty input
+#### Scenario: interactive correction updates every work of the group
+- **WHEN** the interactive mode offers a group of two works marked `✓` and the user picks option 3 and the new author `Miguel Anxo Bastos`
+- **THEN** both documents' `autor` become `["Miguel Anxo Bastos"]`, their Markdown bodies are preserved, the command prints `✓ 2 obras actualizadas`, and the exit code is 0
+
+#### Scenario: blank author cancels the assignment or correction
+- **WHEN** the interactive assignment or correction prompt receives empty input
 - **THEN** the document file is unchanged and the menu is shown again
 
 #### Scenario: an uninitialized project fails clearly

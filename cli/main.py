@@ -1209,9 +1209,10 @@ def stats() -> None:
 
 OPCIONES_REVIEW = {
     "1": "Confirmar todas las marcadas con ✓",
-    "2": "Asignar autor a una obra marcada con ?",
-    "3": "Saltar este autor",
-    "4": "Salir del comando",
+    "2": "Asignar autor a una obra sin autor (?)",
+    "3": "Corregir autor de todas las obras de este grupo",
+    "4": "Saltar este autor",
+    "5": "Salir del comando",
 }
 
 
@@ -1259,23 +1260,57 @@ def _asignar_autor(ruta: Path, nuevo_autor: str) -> None:
     ruta.write_text(nuevo_texto, encoding="utf-8")
 
 
-def _revisar_grupo(etiqueta: str, obras: List[ObraResumen]) -> str:
-    """Interactive menu for one author group; returns the chosen action."""
+def _revisar_grupo(base: Path, clave: str) -> str:
+    """Interactive menu for one author group; returns the chosen action.
+
+    The inventory is re-read on every paint, so assignments and corrections
+    are reflected immediately. Option 3 rewrites every work of the group and
+    repaints it; the other terminal options hand control back to the caller.
+    """
     while True:
-        _mostrar_obras(etiqueta, obras)
+        obras = listar_obras_por_autor(base).get(clave)
+        if not obras:
+            return "vacio"
+        _mostrar_obras(_etiqueta_autor(obras), obras)
         hay_desconocidas = any(
             obra.autor_original is None for obra in obras
         )
-        opciones = ["1", "2", "3", "4"] if hay_desconocidas else ["1", "3", "4"]
-        for clave in opciones:
-            rich.print(escape(f"[{clave}] {OPCIONES_REVIEW[clave]}"))
+        hay_registradas = any(
+            obra.autor_original is not None for obra in obras
+        )
+        opciones = ["1"]
+        if hay_desconocidas:
+            opciones.append("2")
+        if hay_registradas:
+            opciones.append("3")
+        opciones.extend(["4", "5"])
+        for opcion_clave in opciones:
+            rich.print(
+                escape(f"[{opcion_clave}] {OPCIONES_REVIEW[opcion_clave]}")
+            )
         opcion = Prompt.ask("Opción", choices=opciones, show_choices=False)
-        if opcion == "4":
+        if opcion == "5":
             return "salido"
         if opcion == "1":
             return "confirmado"
-        if opcion == "3":
+        if opcion == "4":
             return "saltado"
+
+        if opcion == "3":
+            nuevo_autor = Prompt.ask("Nuevo autor:").strip()
+            if not nuevo_autor:
+                rich.print("[yellow]Asignación cancelada.[/yellow]")
+                continue
+            for obra in obras:
+                _asignar_autor(obra.ruta, nuevo_autor)
+            plural = (
+                "obra actualizada"
+                if len(obras) == 1
+                else "obras actualizadas"
+            )
+            rich.print(f"[green]✓ {len(obras)} {plural}[/green]")
+            continue
+
         numeros = [
             str(indice)
             for indice, obra in enumerate(obras, start=1)
@@ -1359,7 +1394,7 @@ def review_works(
         None, "--export-csv", help="Exportar las obras a un CSV"
     ),
 ) -> None:
-    """Revisa las obras por autor y asigna autores a las obras sin autor."""
+    """Revisa las obras por autor, asigna autores y corrige registrados."""
     base = Path.cwd()
     grupos = _filtrar_obras(listar_obras_por_autor(base), author, unknown_only)
     if not grupos:
@@ -1386,10 +1421,7 @@ def review_works(
         return
 
     for clave in grupos:
-        obras = listar_obras_por_autor(base).get(clave)
-        if not obras:
-            continue
-        if _revisar_grupo(_etiqueta_autor(obras), obras) == "salido":
+        if _revisar_grupo(base, clave) == "salido":
             break
 
 

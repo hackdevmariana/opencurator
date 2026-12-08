@@ -87,7 +87,7 @@ def _proyecto_obras(proyecto: Path) -> None:
 def test_sin_argumentos_muestra_autores_y_obras(runner, proyecto):
     _proyecto_obras(proyecto)
 
-    resultado = runner.invoke(app, ["review-works"], input="1\n1\n4\n")
+    resultado = runner.invoke(app, ["review-works"], input="1\n1\n5\n")
 
     assert resultado.exit_code == 0, resultado.output
     assert "desconocido" in resultado.output
@@ -175,11 +175,12 @@ def test_autor_en_blanco_cancela_la_asignacion(runner, proyecto):
     resultado = runner.invoke(
         app,
         ["review-works", "--unknown-only"],
-        input="2\n1\n\n3\n",
+        input="2\n1\n\n5\n",
     )
 
     assert resultado.exit_code == 0, resultado.output
     assert "Asignación cancelada." in resultado.output
+    assert "Corregir autor de todas las obras de este grupo" not in resultado.output
     assert sin_autor.read_text(encoding="utf-8") == antes
     assert leer_metadatos(proyecto, "sin-autor").autor is None
 
@@ -192,11 +193,54 @@ def test_opcion_asignar_solo_aparece_si_hay_obras_sin_autor(runner, proyecto):
         ["Ludwig von Mises"],
     )
 
-    resultado = runner.invoke(app, ["review-works"], input="4\n")
+    resultado = runner.invoke(app, ["review-works"], input="5\n")
 
     assert resultado.exit_code == 0, resultado.output
-    assert "Asignar autor a una obra marcada con ?" not in resultado.output
+    assert "Asignar autor a una obra sin autor (?)" not in resultado.output
+    assert "Corregir autor de todas las obras de este grupo" in resultado.output
     assert "Saltar este autor" in resultado.output
+
+
+def test_correccion_de_grupo_aplica_a_todas_las_obras(runner, proyecto):
+    _proyecto_obras(proyecto)
+
+    resultado = runner.invoke(
+        app,
+        ["review-works", "--author", "mises"],
+        input="3\nMiguel Anxo Bastos\n",
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ 2 obras actualizadas" in resultado.output
+    assert leer_metadatos(proyecto, "mises-1").autor == ["Miguel Anxo Bastos"]
+    assert leer_metadatos(proyecto, "mises-2").autor == ["Miguel Anxo Bastos"]
+    for doc_id in ("mises-1", "mises-2"):
+        _, cuerpo = leer_documento(proyecto, doc_id)
+        assert "Cuerpo del documento." in cuerpo
+
+
+def test_correccion_en_grupo_persistente_repinta_el_menu(runner, proyecto):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "La acción humana",
+        "mises-1",
+        ["Ludwig von Mises"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox", "Burocracia", "mises-2", ["Ludwig Mises"]
+    )
+
+    resultado = runner.invoke(
+        app, ["review-works"], input="3\nLudwig Mises\n5\n"
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ 2 obras actualizadas" in resultado.output
+    # El autor nuevo normaliza a la misma clave: el grupo sigue existiendo y
+    # se repinta antes de salir con la opción 5.
+    assert resultado.output.count("(2 obras)") == 2
+    assert leer_metadatos(proyecto, "mises-1").autor == ["Ludwig Mises"]
+    assert leer_metadatos(proyecto, "mises-2").autor == ["Ludwig Mises"]
 
 
 def test_proyecto_no_inicializado_falla_con_oc_init(runner, sin_proyecto):
