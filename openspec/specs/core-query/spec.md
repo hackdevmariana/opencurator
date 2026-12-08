@@ -23,6 +23,19 @@ a `Nota` whose `fecha` is the current UTC time in ISO-8601 form, rewrite only
 that file with the Markdown body preserved unchanged, MUST raise
 `FileNotFoundError` when no document matches and MUST raise `ValueError` when
 `contenido` is empty or whitespace-only (without modifying the file).
+`ObraResumen` MUST be a frozen dataclass with fields `id`, `titulo`,
+`autor_original: str | None` (None when the document has no `autor`) and
+`ruta: Path`. `listar_obras_por_autor(base)` MUST return a mapping from
+normalized author name to the list of the author's `ObraResumen` records: it
+MUST walk the documents of `rutas_documentos`, MUST skip files with invalid
+frontmatter as `listar_documentos` does, MUST emit one entry per normalized
+author of each document (so a multi-author document appears under every
+author), MUST normalize author names with `normalizar_autor` from `core.names`,
+MUST ignore author strings that normalize to an empty string, MUST group
+documents without `autor` (absent or empty) under the key `desconocido` with
+`autor_original=None`, MUST order the keys by author name and each list by
+`titulo` case-insensitively, and MUST raise `FileNotFoundError` mentioning
+`oc init` when neither `00_inbox/` nor `10_docs/` exists.
 `buscar_documentos(base, consulta, campo="texto")`
 MUST accept `campo` in `{texto, tags, conceptos, autor}` (otherwise
 `ValueError`), MUST search case- and accent-insensitively (`texto` searches
@@ -98,6 +111,22 @@ tags). Documents with invalid frontmatter MUST be skipped as
 #### Scenario: leer_notas returns an empty list without notes
 - **WHEN** a document has no `notas` field
 - **THEN** `leer_notas(base, id)` returns `[]`
+
+#### Scenario: listar_obras_por_autor groups works by normalized author
+- **WHEN** the fixture holds two documents authored by Mises, one by Hoppe and one without `autor`
+- **THEN** the mapping has one key per normalized author plus `desconocido`, both Mises documents appear under the Mises key with their `autor_original`, the Hoppe document appears under the Hoppe key and the document without `autor` appears under `desconocido` with `autor_original=None`
+
+#### Scenario: listar_obras_por_autor orders authors and titles deterministically
+- **WHEN** `listar_obras_por_autor(base)` is called twice on the same project
+- **THEN** the keys are in ascending author order and each author's works are in ascending case-insensitive title order both times
+
+#### Scenario: multi-author documents appear under every author
+- **WHEN** a document lists `autor: ["Ludwig von Mises", "Friedrich A. Hayek"]`
+- **THEN** its `ObraResumen` appears under both normalized author keys
+
+#### Scenario: listar_obras_por_autor skips invalid files and fails without a project
+- **WHEN** the project has one invalid file, or neither `00_inbox/` nor `10_docs/` exists
+- **THEN** the invalid file is skipped, and a missing project raises `FileNotFoundError` mentioning `oc init`
 
 #### Scenario: buscar_documentos finds accent-insensitive text with a snippet
 - **WHEN** the body contains `acción humana` and the query is `accion`
