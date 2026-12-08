@@ -480,11 +480,26 @@ patterns in force; if the index is non-empty it MUST ask the injected
 (ignoring unknown or non-numeric positions), and if the index is empty it MUST
 send the first 5,000 characters as numbered lines and ask for a JSON array of
 line numbers mapped back to offsets; LLM errors and JSON parse errors MUST
-propagate. `dividir_en_capitulos(base, id_documento, estrategia, *, llm=None,
-patron=None, salida=None)` MUST resolve the document by exact id or file stem —
+propagate. `detectar_secciones_desde_indices(cuerpo, titulos)` MUST locate
+every title of a human-provided index in the body and return the points sorted
+by ascending position: both sides MUST be normalized with `casefold`,
+diacritic removal and whitespace runs collapsed to a single space, and the
+reported position MUST be the offset of the match in the ORIGINAL body. For
+each title the FIRST occurrence whose match ends at the end of a physical line
+(only whitespace between the match and the line break) MUST be chosen, with
+fallback to the first free occurrence when no occurrence closes a line. A
+title absent from the body MUST be skipped, an empty `titulos` list MUST
+return an empty list, a title repeated in `titulos` MUST yield a single point
+(first line wins) and `titulo_seccion` MUST carry the index title as written
+(trimmed), never the body text. `dividir_en_capitulos(base, id_documento,
+estrategia, *, llm=None, patron=None, salida=None, titulos_indice=None)` MUST
+resolve the document by exact id or file stem —
 raising `FileNotFoundError` when no document matches — MUST remove the
 generated `# <titulo>` heading at the top of the body (so it does not become a
-chapter), MUST call `detectar_secciones` and return an empty list when no point
+chapter), MUST detect the points — through `detectar_secciones` normally, or
+through `detectar_secciones_desde_indices` when `titulos_indice` is not None,
+in which case `estrategia`, `llm` and `patron` MUST NOT be used for detection —
+and MUST return an empty list when no point
 is detected; when the first point lies after position 0 it MUST prepend a
 synthetic point at position 0 titled with the document's title so the preamble
 becomes the first chapter. It MUST slice
@@ -533,6 +548,30 @@ It MUST return the written paths in chapter order.
 #### Scenario: chapter files inherit metadata with overrides
 - **WHEN** a split writes `cap-02.md` from a verified original
 - **THEN** the file has `id: <id>-cap-02`, `libro_original: <id>`, `numero_capitulo: 2`, `hash_cuerpo: null`, a `borrador` revision and the original `autor`/`fuentes`/`tipo`
+
+#### Scenario: index titles drive the cuts in a flattened body
+- **WHEN** `detectar_secciones_desde_indices` receives a body with no `##` headings whose plain lines contain every title
+- **THEN** one point per title is returned at the offset of that line, sorted by position, each titled with the index line
+
+#### Scenario: a title found only in a table of contents is skipped
+- **WHEN** the body contains the TOC line `CAPÍTULO 1. LA ACCIÓN … ......... 3` before the real heading `CAPÍTULO 1. LA ACCIÓN …` at a line end
+- **THEN** the point is positioned at the real heading, not at the TOC entry
+
+#### Scenario: titles match across case, accents and line breaks
+- **WHEN** the index says `Capítulo I. La acción` and the body holds `CAPÍTULO I. LA ACCIÓN` wrapped over two lines
+- **THEN** a single point is returned at the start of the wrapped title
+
+#### Scenario: an absent index title yields no point
+- **WHEN** one of the index titles does not occur in the body
+- **THEN** `detectar_secciones_desde_indices` returns no point for it while keeping the points for the titles that do occur
+
+#### Scenario: no index title matches means no points
+- **WHEN** none of the index titles occurs in the body (or `titulos` is empty)
+- **THEN** the result is an empty list and `dividir_en_capitulos` writes nothing
+
+#### Scenario: a duplicated index title yields a single point
+- **WHEN** the same title appears twice in `titulos` and occurs once in the body
+- **THEN** exactly one point is returned
 
 ### Requirement: quote extraction MUST prefer existing chapter folders
 `extraer_citas_libro` MUST check for a chapter folder next to the resolved
