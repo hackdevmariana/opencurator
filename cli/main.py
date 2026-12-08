@@ -489,6 +489,10 @@ def generate_profile(
     ),
 ) -> None:
     """Genera _meta/perfiles/<slug>.md con las menciones de una entidad."""
+    slug = DocumentoMetadata.generar_id(nombre_entidad)
+    if not slug or not any(caracter.isalnum() for caracter in slug):
+        raise ValueError(f"Nombre de entidad no válido: '{nombre_entidad}'.")
+
     documentos = _documentos_del_proyecto()
 
     parseados: List[tuple] = []
@@ -549,7 +553,6 @@ def generate_profile(
             on_aviso=_avisar,
         )
 
-    slug = DocumentoMetadata.generar_id(nombre_entidad)
     destino = Path(META) / "perfiles" / f"{slug}.md"
     destino.parent.mkdir(parents=True, exist_ok=True)
     generado_en = datetime.now(timezone.utc)

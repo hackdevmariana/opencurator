@@ -123,6 +123,37 @@ def test_generate_profile_escribe_el_artefacto(runner, proyecto, monkeypatch):
     assert "menciones en 2 documentos" in resultado.output
 
 
+def test_generate_profile_entidad_invalida_exit_2_sin_archivos(runner, proyecto, monkeypatch):
+    _init(runner)
+    monkeypatch.setattr(
+        "cli.main.load_config",
+        lambda: pytest.fail("no debe cargar config para una entidad inválida"),
+    )
+    monkeypatch.setattr(
+        "cli.main.crear_llm",
+        lambda config: pytest.fail("no debe crear LLM para una entidad inválida"),
+    )
+
+    resultado = runner.invoke(app, ["generate", "profile", "."])
+
+    assert resultado.exit_code == 2
+    assert "Nombre de entidad no válido" in resultado.output
+    assert "." in resultado.output
+    assert "Traceback" not in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_generate_profile_entidad_valida_sigue_funcionando(runner, proyecto, monkeypatch):
+    _init(runner)
+    _escribir_doc(proyecto / "00_inbox", "Documento A", cuerpo="Mises escribió.")
+    _parchear_llm(monkeypatch, FakeLLM())
+
+    resultado = runner.invoke(app, ["generate", "profile", "Mises"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (proyecto / "_meta" / "perfiles" / "mises.md").exists()
+
+
 def test_generate_profile_entidad_ausente_exit_2(runner, proyecto, monkeypatch):
     _init(runner)
     _escribir_doc(proyecto / "00_inbox", "Documento A", cuerpo="Texto cualquiera.")
