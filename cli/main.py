@@ -77,6 +77,11 @@ from core.generation.profile import (
     generar_secciones,
     renderizar_markdown as renderizar_perfil,
 )
+from core.generation.quotes import (
+    extraer_citas_libro,
+    extraer_citas_tema,
+    renderizar_citas,
+)
 from schemas.documento import DocumentoMetadata, slugificar
 
 from .config import (
@@ -588,6 +593,170 @@ def generate_profile(
         for fallo in fallos:
             rich.print(f"[yellow]-[/yellow] {fallo}")
         raise typer.Exit(code=1)
+
+
+def _resolver_libro_para_citas(consulta: str):
+    """Document whose title/id matches ``consulta`` (exact slug, then substring).
+
+    Returns ``None`` when nothing matches. Uses only public query helpers.
+    """
+    from core.query import listar_documentos
+
+    aguja = slugificar(consulta)
+    if not aguja:
+        return None
+    resumenes = listar_documentos(Path.cwd())
+    for resumen in resumenes:
+        if aguja == resumen.id or aguja == slugificar(resumen.titulo):
+            return resumen
+    if len(aguja) < 3:
+        return None
+    for resumen in resumenes:
+        if aguja in slugificar(resumen.titulo):
+            return resumen
+    return None
+
+
+@generate_app.command("quotes")
+@_manejar_errores
+def generate_quotes(
+    consulta: str = typer.Argument(
+        ..., help="Título/id de un libro o un tema a buscar"
+    ),
+    book: bool = typer.Option(False, "--book", help="Forzar modo libro"),
+    topic: bool = typer.Option(False, "--topic", help="Forzar modo tema"),
+    output: Optional[str] = typer.Option(
+        None, "--output", help="Ruta del archivo de salida"
+    ),
+) -> None:
+    """Genera _meta/citas/<slug>.md con citas textuales verificadas."""
+    if book and topic:
+        raise ValueError("Las opciones --book y --topic son mutuamente excluyentes.")
+    slug = slugificar(consulta)
+    if not slug:
+        raise ValueError(f"Consulta no válida: '{consulta}'.")
+
+    _documentos_del_proyecto()
+
+    resumen = None if topic else _resolver_libro_para_citas(consulta)
+    if book and resumen is None:
+        raise FileNotFoundError(f"No existe el documento '{consulta}'.")
+    modo = "libro" if resumen is not None else "tema"
+
+    config = load_config()
+    llm = crear_llm(config)
+
+    try:
+        if resumen is not None:
+            citas = extraer_citas_libro(Path.cwd(), resumen.id, llm)
+        else:
+            citas = extraer_citas_tema(Path.cwd(), consulta, llm)
+    except (OSError, ValueError):
+        raise
+    except Exception as exc:  # fallo del proveedor LLM
+        raise ValueError(f"Fallo al extraer citas: {exc}") from exc
+
+    if not citas:
+        rich.print(
+            "[yellow]No se encontraron citas verificables sobre "
+            f"'{escape(consulta)}'[/yellow]"
+        )
+        raise typer.Exit(code=0)
+
+    destino = Path(output) if output else Path(META) / "citas" / f"{slug}.md"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(
+        renderizar_citas(
+            citas,
+            consulta,
+            datetime.now(timezone.utc),
+            modo=modo,
+            documento_origen=resumen.titulo if resumen is not None else None,
+            base=destino.parent,
+        ),
+        encoding="utf-8",
+    )
+    rich.print(
+        f"[green]✓ {len(citas)} citas verificadas guardadas en "
+        f"{escape(str(destino))}[/green]"
+    )
+
+
+@app.command("split")
+@_manejar_errores
+def split(
+    documento: str = typer.Argument(..., help="ID o nombre del documento"),
+    llm: bool = typer.Option(
+        False, "--llm", help="Usar el LLM en lugar de la heurística"
+    ),
+    pattern: Optional[str] = typer.Option(
+        None,
+        "--pattern",
+        help="Regex personalizado (reemplaza los patrones por defecto)",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Solo mostrar dónde dividiría"
+    ),
+    output: Optional[str] = typer.Option(
+        None, "--output", help="Carpeta de salida en lugar de <id>/"
+    ),
+) -> None:
+    """Divide un documento largo en capítulos dentro de una carpeta."""
+    from core.generation.split import detectar_secciones, dividir_en_capitulos
+    from core.query import leer_documento
+
+    base = Path.cwd()
+    doc, cuerpo = leer_documento(base, documento)
+    estrategia = "llm" if llm else "heuristica"
+
+    def _proveedor():
+        if not llm:
+            return None
+        return crear_llm(load_config())
+
+    if dry_run:
+        puntos = detectar_secciones(
+            cuerpo, estrategia, llm=_proveedor(), patron=pattern
+        )
+        if not puntos:
+            rich.print(
+                "[yellow]No se detectaron secciones en "
+                f"'{escape(documento)}'[/yellow]"
+            )
+            raise typer.Exit(code=0)
+        for punto in puntos:
+            rich.print(f"· {punto.posicion} — {escape(punto.titulo_seccion)}")
+        rich.print(
+            f"Se detectaron [bold]{len(puntos)}[/bold] secciones en "
+            f"'{escape(doc.titulo)}'."
+        )
+        raise typer.Exit(code=0)
+
+    try:
+        rutas = dividir_en_capitulos(
+            base,
+            doc.id,
+            estrategia,
+            llm=_proveedor(),
+            patron=pattern,
+            salida=Path(output) if output else None,
+        )
+    except (OSError, ValueError):
+        raise
+    except Exception as exc:  # fallo del proveedor LLM
+        raise ValueError(f"Fallo al dividir el documento: {exc}") from exc
+
+    if not rutas:
+        rich.print(
+            f"[yellow]No se detectaron secciones en '{escape(documento)}'[/yellow]"
+        )
+        raise typer.Exit(code=0)
+
+    destino = rutas[0].parent
+    rich.print(
+        f"[green]✓ {len(rutas)} capítulos creados en "
+        f"{escape(str(destino))}[/green]"
+    )
 
 
 def _es_interactivo() -> bool:
