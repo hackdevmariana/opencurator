@@ -108,6 +108,33 @@ def _es_titulo_valido(titulo: Optional[str]) -> bool:
     return titulo.lower().strip() not in TITULOS_GENERICOS
 
 
+def _verificar_autoria(
+    entidad: str, titulo: str, documentos: List[DocumentoMetadata]
+) -> bool:
+    """True when ``titulo`` can be a work of ``entidad``.
+
+    A knowledge-base document with the same normalized title decides the
+    authorship: it keeps the work when its ``autor`` includes the entity and
+    discards it when it does not. Documents without ``autor`` and titles
+    absent from the metadata cannot be verified, so the work is kept.
+    """
+    clave = slugificar(titulo)
+    entidad_norm = normalizar_autor(entidad)
+    if not clave or not entidad_norm:
+        return True
+    for doc in documentos:
+        if slugificar(doc.titulo) != clave:
+            continue
+        autores = doc.autor or []
+        if not autores:
+            return True
+        return any(
+            _coincide_autor(entidad_norm, normalizar_autor(autor))
+            for autor in autores
+        )
+    return True
+
+
 def extraer_obras_de_metadatos(
     entidad: str, documentos: List[DocumentoMetadata]
 ) -> List[str]:
@@ -141,11 +168,17 @@ def extraer_obras_de_metadatos(
 
 
 def combinar_obras(
-    obras_metadatos: List[str], obras_llm: List[str]
+    obras_metadatos: List[str],
+    obras_llm: List[str],
+    entidad: Optional[str] = None,
+    documentos: Optional[List[DocumentoMetadata]] = None,
 ) -> List[Dict[str, str]]:
     """Merge metadata works (base) with LLM works, without duplicates.
 
     Duplicates are detected by slug key; on collision the metadata entry wins.
+    LLM works are discarded silently when their title is generic; when
+    ``entidad`` and ``documentos`` are provided they are also discarded when
+    the matching document attributes the work to another author.
     """
     combinadas: List[Dict[str, str]] = []
     vistas: set[str] = set()
@@ -153,6 +186,12 @@ def combinar_obras(
         *((titulo, "metadatos") for titulo in obras_metadatos),
         *((titulo, "ia") for titulo in obras_llm),
     ):
+        if origen == "ia":
+            if not _es_titulo_valido(titulo):
+                continue
+            if entidad is not None and documentos is not None:
+                if not _verificar_autoria(entidad, titulo, documentos):
+                    continue
         clave = slugificar(titulo)
         if not clave or clave in vistas:
             continue
@@ -599,15 +638,20 @@ def _generar_rapido(
 def _aplicar_obras_metadatos(
     secciones: Secciones,
     obras_metadatos: Optional[List[str]],
+    entidad: Optional[str] = None,
+    documentos: Optional[List[DocumentoMetadata]] = None,
 ) -> None:
     """Merge deterministic metadata works into the ``obras`` section."""
     llm_obras = secciones.get("obras")
-    titulos_llm = (
-        [str(item) for item in llm_obras] if isinstance(llm_obras, list) else []
+    es_lista = isinstance(llm_obras, list)
+    titulos_llm = [str(item) for item in llm_obras] if es_lista else []
+    combinadas = combinar_obras(
+        list(obras_metadatos or []), titulos_llm, entidad, documentos
     )
-    combinadas = combinar_obras(list(obras_metadatos or []), titulos_llm)
     if combinadas:
         secciones["obras"] = combinadas
+    elif es_lista:
+        secciones["obras"] = SIN_OBRAS
 
 
 def _deduplicar_seccion_obras(
@@ -629,6 +673,7 @@ def generar_secciones(
     rapido: bool = False,
     obras_metadatos: Optional[List[str]] = None,
     on_aviso: Optional[Callable[[str], None]] = None,
+    documentos: Optional[List[DocumentoMetadata]] = None,
 ) -> tuple[Secciones, List[str]]:
     """Generate the three LLM sections. Returns ``(secciones, fallos)``.
 
@@ -637,13 +682,15 @@ def generar_secciones(
     (rendered as a placeholder) and does not abort the remaining sections.
     ``obras_metadatos`` are merged into the works section as their
     deterministic base and translation duplicates are collapsed afterwards
-    (reporting non-fatal issues through ``on_aviso``). With ``rapido=True`` a
+    (reporting non-fatal issues through ``on_aviso``). When ``documentos`` is
+    given, LLM works are cross-checked against their recorded authorship and
+    doubtful ones are discarded silently. With ``rapido=True`` a
     single call produces all three sections.
     """
     contexto = truncar_contexto(contexto, limite=LIMITE_CONTEXTO_PERFIL)
     if rapido:
         secciones, fallos = _generar_rapido(entidad, contexto, llm, on_progress)
-        _aplicar_obras_metadatos(secciones, obras_metadatos)
+        _aplicar_obras_metadatos(secciones, obras_metadatos, entidad, documentos)
         _deduplicar_seccion_obras(secciones, llm, on_aviso)
         return secciones, fallos
 
@@ -662,7 +709,7 @@ def generar_secciones(
         if on_progress:
             on_progress(clave, ok)
 
-    _aplicar_obras_metadatos(secciones, obras_metadatos)
+    _aplicar_obras_metadatos(secciones, obras_metadatos, entidad, documentos)
     _deduplicar_seccion_obras(secciones, llm, on_aviso)
     return secciones, fallos
 

@@ -552,6 +552,7 @@ def generate_profile(
             rapido=quick,
             obras_metadatos=obras_metadatos,
             on_aviso=_avisar,
+            documentos=[doc for doc, _ in parseados],
         )
 
     destino = Path(META) / "perfiles" / f"{slug}.md"

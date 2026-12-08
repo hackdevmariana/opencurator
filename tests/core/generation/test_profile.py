@@ -6,6 +6,8 @@ Spec: openspec/changes/improve-profile-quality/specs/core-generation/spec.md
 from datetime import datetime, timezone
 from pathlib import Path
 
+import json
+
 import pytest
 import yaml
 
@@ -662,3 +664,85 @@ def test_generar_secciones_deduplica_tras_combinar_obras():
     assert "La acción humana" not in titulos
     assert fallos == []
     assert len(llm.prompts) == 4  # tres secciones + deduplicación
+
+
+# --- Filtrado de obras del LLM ---------------------------------------------
+
+
+class FakeLLMConObras(FakeLLM):
+    """FakeLLM whose obras call returns the given titles as JSON."""
+
+    def __init__(self, obras: list[str]):
+        super().__init__()
+        self._obras = obras
+
+    def generar(self, prompt: str) -> str:
+        if "Lista TODAS las obras" in prompt:
+            self.prompts.append(prompt)
+            return json.dumps({"obras": self._obras})
+        return super().generar(prompt)
+
+
+def test_fix1_obra_llm_con_titulo_generico_no_aparece(tmp_path):
+    doc, _ = _doc(
+        tmp_path, "generico.md", "Título del documento", autor=["Ludwig von Mises"]
+    )
+    llm = FakeLLMConObras(["Título del documento"])
+
+    secciones, fallos = generar_secciones(
+        "Mises", "contexto", llm, obras_metadatos=[], documentos=[doc]
+    )
+
+    assert "Título del documento" not in str(secciones["obras"])
+    assert secciones["obras"] == SIN_OBRAS
+    assert fallos == []
+
+
+def test_fix2_obra_llm_de_otro_autor_se_descarta(tmp_path):
+    hoppe, _ = _doc(
+        tmp_path,
+        "hoppe.md",
+        "Monarquía, Democracia y Orden natural",
+        autor=["Hans-Hermann Hoppe"],
+    )
+    mises, _ = _doc(
+        tmp_path, "mises.md", "La Acción Humana", autor=["Ludwig von Mises"]
+    )
+    llm = FakeLLMConObras(
+        ["Monarquía, Democracia y Orden natural", "La Acción Humana"]
+    )
+
+    secciones, fallos = generar_secciones(
+        "Mises", "contexto", llm, obras_metadatos=[], documentos=[hoppe, mises]
+    )
+
+    assert [obra["titulo"] for obra in secciones["obras"]] == ["La Acción Humana"]
+    assert fallos == []
+
+
+def test_obra_llm_ausente_de_metadatos_se_conserva(tmp_path):
+    doc, _ = _doc(
+        tmp_path, "otro.md", "Documento cualquiera", autor=["Ludwig von Mises"]
+    )
+    llm = FakeLLMConObras(["Obra Inexistente en Metadatos"])
+
+    secciones, fallos = generar_secciones(
+        "Mises", "contexto", llm, obras_metadatos=[], documentos=[doc]
+    )
+
+    assert [obra["titulo"] for obra in secciones["obras"]] == [
+        "Obra Inexistente en Metadatos"
+    ]
+    assert fallos == []
+
+
+def test_obra_llm_de_documento_sin_autor_se_conserva(tmp_path):
+    doc, _ = _doc(tmp_path, "sin-autor.md", "La Acción Humana")
+    llm = FakeLLMConObras(["La Acción Humana"])
+
+    secciones, fallos = generar_secciones(
+        "Mises", "contexto", llm, obras_metadatos=[], documentos=[doc]
+    )
+
+    assert [obra["titulo"] for obra in secciones["obras"]] == ["La Acción Humana"]
+    assert fallos == []
