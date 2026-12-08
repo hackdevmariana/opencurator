@@ -3,8 +3,10 @@
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 Spec: openspec/changes/add-note-command/specs/core-query/spec.md
+Spec: openspec/changes/add-review-works/specs/core-query/spec.md
 """
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from core.ingestion.assembler import ensamblar_documento
 from core.query import (
     Estadisticas,
     GlosarioEstadisticas,
+    ObraResumen,
     añadir_nota,
     buscar_documentos,
     estadisticas,
@@ -29,6 +32,7 @@ from core.query import (
     leer_notas,
     leer_perfil,
     listar_documentos,
+    listar_obras_por_autor,
     rutas_documentos,
 )
 from schemas.documento import DocumentoMetadata
@@ -438,3 +442,152 @@ def test_estadisticas_cuenta_notas(proyecto: Path):
     añadir_nota(proyecto, "beta", "tres")
 
     assert estadisticas(proyecto).notas_totales == 3
+
+
+# --- Review works ----------------------------------------------------------
+
+
+def _escribir_obras_mixtas(proyecto: Path) -> None:
+    """2 documentos de Mises, 1 de Hoppe y 1 sin autor."""
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "La acción humana",
+        doc_id="mises-1",
+        nombre_archivo="mises-1.md",
+        autor=["Ludwig von Mises"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Burocracia",
+        doc_id="mises-2",
+        nombre_archivo="mises-2.md",
+        autor=["Ludwig Mises"],
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Democracia",
+        doc_id="hoppe-1",
+        nombre_archivo="hoppe-1.md",
+        autor=["Hans-Hermann Hoppe"],
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Anónimo",
+        doc_id="sin-autor",
+        nombre_archivo="sin-autor.md",
+    )
+
+
+def test_listar_obras_por_autor_agrupa_por_autor_normalizado(proyecto: Path):
+    _escribir_obras_mixtas(proyecto)
+
+    grupos = listar_obras_por_autor(proyecto)
+
+    assert set(grupos) == {
+        "ludwig mises",
+        "hans-hermann hoppe",
+        "desconocido",
+    }
+    mises = grupos["ludwig mises"]
+    assert [obra.id for obra in mises] == ["mises-2", "mises-1"]
+    assert [obra.autor_original for obra in mises] == [
+        "Ludwig Mises",
+        "Ludwig von Mises",
+    ]
+    assert mises[1].ruta == proyecto / "00_inbox" / "mises-1.md"
+
+    hoppe = grupos["hans-hermann hoppe"]
+    assert [obra.id for obra in hoppe] == ["hoppe-1"]
+
+    sin_autor = grupos["desconocido"]
+    assert [obra.id for obra in sin_autor] == ["sin-autor"]
+    assert sin_autor[0].autor_original is None
+    assert all(isinstance(obra, ObraResumen) for obras in grupos.values() for obra in obras)
+
+
+def test_obra_resumen_es_inmutable(proyecto: Path):
+    _escribir_obras_mixtas(proyecto)
+    obra = listar_obras_por_autor(proyecto)["ludwig mises"][0]
+
+    with pytest.raises(FrozenInstanceError):
+        obra.titulo = "otro"  # type: ignore[misc]
+
+
+def test_listar_obras_por_autor_ordena_de_forma_determinista(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Zeta",
+        doc_id="b-doc",
+        nombre_archivo="b-doc.md",
+        autor=["Segundo Autor"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "alfa",
+        doc_id="a-doc",
+        nombre_archivo="a-doc.md",
+        autor=["Segundo Autor"],
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Primera",
+        doc_id="c-doc",
+        nombre_archivo="c-doc.md",
+        autor=["Primer Autor"],
+    )
+
+    grupos = listar_obras_por_autor(proyecto)
+
+    assert list(grupos) == ["primer autor", "segundo autor"]
+    assert [obra.titulo for obra in grupos["segundo autor"]] == ["alfa", "Zeta"]
+    assert listar_obras_por_autor(proyecto) == grupos
+
+
+def test_listar_obras_por_autor_multi_autor(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Camino de servidumbre",
+        doc_id="camino",
+        nombre_archivo="camino.md",
+        autor=["Friedrich A. Hayek", "Ludwig von Mises"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Variantes",
+        doc_id="variantes",
+        nombre_archivo="variantes.md",
+        autor=["Ludwig von Mises", "Ludwig Mises"],
+    )
+
+    grupos = listar_obras_por_autor(proyecto)
+
+    assert [obra.id for obra in grupos["friedrich hayek"]] == ["camino"]
+    assert [obra.id for obra in grupos["ludwig mises"]] == ["camino", "variantes"]
+    assert grupos["friedrich hayek"][0].autor_original == "Friedrich A. Hayek"
+    assert grupos["ludwig mises"][0].autor_original == "Ludwig von Mises"
+
+
+def test_listar_obras_por_autor_omite_invalidos_y_tolera_autor_vacio(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Válido",
+        doc_id="valido",
+        autor=["Murray N. Rothbard"],
+    )
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Autor vacío",
+        doc_id="vacio",
+        autor=["A."],
+    )
+    (proyecto / "00_inbox" / "roto.md").write_text("sin frontmatter\n")
+
+    grupos = listar_obras_por_autor(proyecto)
+
+    assert set(grupos) == {"murray rothbard", "desconocido"}
+    assert [obra.id for obra in grupos["desconocido"]] == ["vacio"]
+
+
+def test_listar_obras_por_autor_falla_sin_proyecto(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        listar_obras_por_autor(tmp_path)

@@ -2,11 +2,13 @@
 
 Spec: openspec/changes/add-cli-layer/specs/cli-layer/spec.md
 Spec: openspec/changes/add-note-command/specs/cli-layer/spec.md
+Spec: openspec/changes/add-review-works/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
 """
 
+import csv
 import difflib
 import functools
 import re
@@ -58,7 +60,16 @@ from core.cleaning import (
     actualizar_hash_cuerpo,
     limpiar_contenido,
 )
-from core.query import Estadisticas, añadir_nota, buscar_documentos, estadisticas
+from core.names import normalizar_autor
+from core.query import (
+    AUTOR_DESCONOCIDO,
+    Estadisticas,
+    ObraResumen,
+    añadir_nota,
+    buscar_documentos,
+    estadisticas,
+    listar_obras_por_autor,
+)
 from core.generation.profile import (
     buscar_menciones,
     construir_contexto as construir_contexto_perfil,
@@ -1194,6 +1205,192 @@ def stats() -> None:
     rich.print(_panel_autores(datos))
     rich.print(_panel_conceptos_tags(datos))
     rich.print(_panel_glosario_perfiles(datos))
+
+
+OPCIONES_REVIEW = {
+    "1": "Confirmar todas las marcadas con ✓",
+    "2": "Asignar autor a una obra marcada con ?",
+    "3": "Saltar este autor",
+    "4": "Salir del comando",
+}
+
+
+def _etiqueta_autor(obras: List[ObraResumen]) -> str:
+    """Most frequent original author form; ties broken by first appearance."""
+    formas = [obra.autor_original for obra in obras if obra.autor_original]
+    if not formas:
+        return AUTOR_DESCONOCIDO
+    conteo: Dict[str, int] = {}
+    for forma in formas:
+        conteo[forma] = conteo.get(forma, 0) + 1
+    maximo = max(conteo.values())
+    return next(
+        forma for forma in dict.fromkeys(formas) if conteo[forma] == maximo
+    )
+
+
+def _mostrar_obras(etiqueta: str, obras: List[ObraResumen]) -> None:
+    lineas: List[str] = []
+    for indice, obra in enumerate(obras, start=1):
+        marca = "?" if obra.autor_original is None else "✓"
+        lineas.append(
+            f"{indice}. {marca} {escape(obra.titulo)} "
+            f"[dim]({escape(obra.id)})[/dim]"
+        )
+    rich.print(
+        Panel(
+            "\n".join(lineas),
+            title=f"Autor: {escape(etiqueta)} ({len(obras)} obras)",
+            expand=False,
+        )
+    )
+
+
+def _asignar_autor(ruta: Path, nuevo_autor: str) -> None:
+    """Rewrite only the frontmatter ``autor`` field, preserving the body."""
+    texto = ruta.read_text(encoding="utf-8")
+    doc = DocumentoMetadata.desde_markdown(texto)
+    actualizado = doc.model_copy(update={"autor": [nuevo_autor]})
+    partes = texto.split("---", 2)
+    cuerpo = partes[2].strip() if len(partes) >= 3 else ""
+    nuevo_texto = actualizado.to_frontmatter()
+    if cuerpo:
+        nuevo_texto += f"\n{cuerpo}\n"
+    ruta.write_text(nuevo_texto, encoding="utf-8")
+
+
+def _revisar_grupo(etiqueta: str, obras: List[ObraResumen]) -> str:
+    """Interactive menu for one author group; returns the chosen action."""
+    while True:
+        _mostrar_obras(etiqueta, obras)
+        hay_desconocidas = any(
+            obra.autor_original is None for obra in obras
+        )
+        opciones = ["1", "2", "3", "4"] if hay_desconocidas else ["1", "3", "4"]
+        for clave in opciones:
+            rich.print(escape(f"[{clave}] {OPCIONES_REVIEW[clave]}"))
+        opcion = Prompt.ask("Opción", choices=opciones, show_choices=False)
+        if opcion == "4":
+            return "salido"
+        if opcion == "1":
+            return "confirmado"
+        if opcion == "3":
+            return "saltado"
+        numeros = [
+            str(indice)
+            for indice, obra in enumerate(obras, start=1)
+            if obra.autor_original is None
+        ]
+        eleccion = Prompt.ask(
+            "Número de obra", choices=numeros, show_choices=False
+        )
+        obra = obras[int(eleccion) - 1]
+        nuevo_autor = Prompt.ask("Nuevo autor:").strip()
+        if not nuevo_autor:
+            rich.print("[yellow]Asignación cancelada.[/yellow]")
+            continue
+        _asignar_autor(obra.ruta, nuevo_autor)
+        rich.print(
+            f"[green]Autor asignado:[/green] {escape(obra.id)} → "
+            f"{escape(nuevo_autor)}"
+        )
+        return "asignado"
+
+
+def _filtrar_obras(
+    grupos: Dict[str, List[ObraResumen]],
+    autor: Optional[str],
+    solo_desconocidos: bool,
+) -> Dict[str, List[ObraResumen]]:
+    resultado = dict(grupos)
+    if solo_desconocidos:
+        resultado = (
+            {AUTOR_DESCONOCIDO: resultado[AUTOR_DESCONOCIDO]}
+            if AUTOR_DESCONOCIDO in resultado
+            else {}
+        )
+    if autor is not None:
+        consulta = set(normalizar_autor(autor).split())
+        if not consulta:
+            return {}
+        resultado = {
+            clave: obras
+            for clave, obras in resultado.items()
+            if consulta <= set(clave.split())
+        }
+    return resultado
+
+
+def _exportar_obras_csv(
+    grupos: Dict[str, List[ObraResumen]], destino: Path
+) -> int:
+    filas = [
+        (
+            obra.autor_original or AUTOR_DESCONOCIDO,
+            obra.titulo,
+            obra.id,
+            str(obra.ruta),
+        )
+        for obras in grupos.values()
+        for obra in obras
+    ]
+    with destino.open("w", encoding="utf-8", newline="") as archivo:
+        escritor = csv.writer(archivo)
+        escritor.writerow(["autor", "título", "id", "ruta"])
+        escritor.writerows(filas)
+    return len(filas)
+
+
+@app.command("review-works")
+@_manejar_errores
+def review_works(
+    author: Optional[str] = typer.Option(
+        None,
+        "--author",
+        help="Revisar solo un autor (insensible a tildes)",
+    ),
+    unknown_only: bool = typer.Option(
+        False, "--unknown-only", help="Mostrar solo obras sin autor"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Mostrar las obras sin modificar archivos"
+    ),
+    export_csv: Optional[Path] = typer.Option(
+        None, "--export-csv", help="Exportar las obras a un CSV"
+    ),
+) -> None:
+    """Revisa las obras por autor y asigna autores a las obras sin autor."""
+    base = Path.cwd()
+    grupos = _filtrar_obras(listar_obras_por_autor(base), author, unknown_only)
+    if not grupos:
+        rich.print("No hay obras para revisar.")
+        return
+
+    if export_csv is not None:
+        exportadas = _exportar_obras_csv(grupos, export_csv)
+        rich.print(
+            f"[green]Exportadas {exportadas} obras a "
+            f"{escape(str(export_csv))}[/green]"
+        )
+        return
+
+    if dry_run:
+        total = 0
+        for obras in grupos.values():
+            _mostrar_obras(_etiqueta_autor(obras), obras)
+            total += len(obras)
+        rich.print(
+            f"[dim]--dry-run: {total} obras en {len(grupos)} autores. "
+            "No se modificó ningún archivo.[/dim]"
+        )
+        return
+
+    for clave in grupos:
+        obras = listar_obras_por_autor(base).get(clave)
+        if not obras:
+            continue
+        if _revisar_grupo(_etiqueta_autor(obras), obras) == "salido":
+            break
 
 
 @app.command("rename")

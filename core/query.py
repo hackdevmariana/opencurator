@@ -3,6 +3,7 @@
 Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 Spec: openspec/changes/add-note-command/specs/core-query/spec.md
+Spec: openspec/changes/add-review-works/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -26,6 +27,7 @@ INBOX = "00_inbox"
 DOCS = "10_docs"
 META = "_meta"
 CAMPOS_BUSQUEDA = {"texto", "tags", "conceptos", "autor"}
+AUTOR_DESCONOCIDO = "desconocido"
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,14 @@ class ResumenDocumento:
     tipo: str
     estado_revision: str
     ruta_relativa: str
+
+
+@dataclass(frozen=True)
+class ObraResumen:
+    id: str
+    titulo: str
+    autor_original: Optional[str]
+    ruta: Path
 
 
 @dataclass(frozen=True)
@@ -158,6 +168,52 @@ def añadir_nota(base: Path, id_o_nombre: str, contenido: str) -> None:
     if cuerpo:
         texto += f"\n{cuerpo}\n"
     ruta.write_text(texto, encoding="utf-8")
+
+
+def listar_obras_por_autor(base: Path) -> dict[str, list[ObraResumen]]:
+    """Works grouped by normalized author, ordered by author and title.
+
+    Documents without ``autor`` (absent, empty or normalizing to an empty
+    string) are grouped under ``desconocido`` with ``autor_original=None``.
+    A multi-author document appears once under every normalized author.
+    """
+    grupos: dict[str, list[ObraResumen]] = {}
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, _ = cargado
+        autores: list[str] = []
+        claves_vistas: set[str] = set()
+        for forma in doc.autor or []:
+            clave = normalizar_autor(forma) if forma else ""
+            if not clave or clave in claves_vistas:
+                continue
+            claves_vistas.add(clave)
+            autores.append(forma)
+        if not autores:
+            grupos.setdefault(AUTOR_DESCONOCIDO, []).append(
+                ObraResumen(
+                    id=doc.id,
+                    titulo=doc.titulo,
+                    autor_original=None,
+                    ruta=ruta,
+                )
+            )
+            continue
+        for forma in autores:
+            grupos.setdefault(normalizar_autor(forma), []).append(
+                ObraResumen(
+                    id=doc.id,
+                    titulo=doc.titulo,
+                    autor_original=forma,
+                    ruta=ruta,
+                )
+            )
+    return {
+        clave: sorted(obras, key=lambda obra: (obra.titulo.casefold(), obra.id))
+        for clave, obras in sorted(grupos.items())
+    }
 
 
 def _normalizar_con_mapa(texto: str) -> tuple[str, list[int]]:
