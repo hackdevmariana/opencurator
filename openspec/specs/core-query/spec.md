@@ -15,10 +15,19 @@ MUST filter by `tipo` when given. `leer_documento(base, id_o_nombre)` MUST
 resolve a document by exact id or by file stem, MUST return
 `(DocumentoMetadata, cuerpo)` and MUST raise `FileNotFoundError` when no
 document matches. `leer_metadatos` MUST resolve the same way and return only
-the validated metadata. `buscar_documentos(base, consulta, campo="texto")`
+the validated metadata. `leer_notas(base, id_o_nombre)` MUST resolve like
+`leer_metadatos`, MUST return the document's `Nota` records in stored order
+and MUST return an empty list when the document has no notes.
+`añadir_nota(base, id_o_nombre, contenido)` MUST resolve the document, append
+a `Nota` whose `fecha` is the current UTC time in ISO-8601 form, rewrite only
+that file with the Markdown body preserved unchanged, MUST raise
+`FileNotFoundError` when no document matches and MUST raise `ValueError` when
+`contenido` is empty or whitespace-only (without modifying the file).
+`buscar_documentos(base, consulta, campo="texto")`
 MUST accept `campo` in `{texto, tags, conceptos, autor}` (otherwise
 `ValueError`), MUST search case- and accent-insensitively (`texto` searches
-title and body), and MUST return `ResultadoBusqueda` records with a ~200
+title, body and the contents of every note), and MUST return
+`ResultadoBusqueda` records with a ~200
 character snippet around the first match. `leer_glosario(base)` MUST return
 `EntradaGlosario` records with the original section title and the definition
 parsed by `parsear_glosario` and MUST raise `FileNotFoundError` when
@@ -33,7 +42,8 @@ neither matches.
 from `listar_documentos`, `leer_metadatos` and `leer_glosario` containing: the
 total number of valid documents with breakdowns by directory (`por_directorio`
 with the keys `00_inbox` and `10_docs` always present, 0 when empty), by
-`estado_revision` and by `tipo` (observed values only); the top 5 authors by
+`estado_revision` and by `tipo` (observed values only); the total number of
+notes across all valid documents (`notas_totales`); the top 5 authors by
 number of documents in which they appear; the top 10 concepts with the number
 of documents that contain them; the top 10 tags with the number of documents
 that contain them; a `GlosarioEstadisticas` with the total number of terms and
@@ -73,9 +83,29 @@ tags). Documents with invalid frontmatter MUST be skipped as
 - **WHEN** no document matches the given id or name
 - **THEN** `leer_documento` raises `FileNotFoundError`
 
+#### Scenario: añadir_nota appends a note and preserves the body
+- **WHEN** `añadir_nota(base, "mi-doc", "revisar página 12")` runs on a document with a Markdown body
+- **THEN** the frontmatter gains exactly one note whose `fecha` is an ISO-8601 UTC timestamp and whose `contenido` is `revisar página 12`, and the body text is unchanged
+
+#### Scenario: añadir_nota fails clearly without writing
+- **WHEN** `añadir_nota` is called with an unknown document id, or with blank content on an existing document
+- **THEN** it raises `FileNotFoundError` or `ValueError` respectively and no file is modified
+
+#### Scenario: leer_notas returns stored notes in order
+- **WHEN** a document's frontmatter holds two notes
+- **THEN** `leer_notas` returns both `Nota` records in stored order
+
+#### Scenario: leer_notas returns an empty list without notes
+- **WHEN** a document has no `notas` field
+- **THEN** `leer_notas(base, id)` returns `[]`
+
 #### Scenario: buscar_documentos finds accent-insensitive text with a snippet
 - **WHEN** the body contains `acción humana` and the query is `accion`
 - **THEN** the result includes the document with a snippet containing the match
+
+#### Scenario: buscar_documentos matches note content
+- **WHEN** only a note contains `obiter dictum` and the query is `obiter dictum`
+- **THEN** the document is returned with a snippet around the note text
 
 #### Scenario: buscar_documentos rejects an unknown campo
 - **WHEN** `buscar_documentos` is called with `campo="titulo"`
@@ -99,6 +129,10 @@ tags). Documents with invalid frontmatter MUST be skipped as
 - **THEN** `total`, `por_directorio`, `por_estado` and `por_tipo` match the
   fixture, `autores` starts with the most frequent author group (top 5) and
   `conceptos`/`tags` are the top 10 with their document counts
+
+#### Scenario: estadisticas counts notes
+- **WHEN** two valid documents hold one and two notes respectively
+- **THEN** `estadisticas(base).notas_totales` is 3
 
 #### Scenario: estadisticas groups author name variants
 - **WHEN** two documents list the author `Murray N. Rothbard` and one lists
