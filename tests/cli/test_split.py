@@ -205,3 +205,125 @@ def test_fallo_del_llm_exit_2(runner, proyecto, monkeypatch):
     assert resultado.exit_code == 2
     assert "Fallo al dividir el documento" in resultado.output
     assert not (proyecto / "00_inbox" / "libro").exists()
+
+
+# --- --from-index -----------------------------------------------------------
+
+CUERPO_PLANO = (
+    "Prefacio\nintro\n"
+    "LA ACCIÓN HUMANA\nuno\n"
+    "LA SOCIEDAD\ndos\n"
+)
+
+
+def test_from_index_divide_cuerpo_plano(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text(
+        "# índice del libro\n\nLA ACCIÓN HUMANA\nLA SOCIEDAD\n", encoding="utf-8"
+    )
+
+    resultado = runner.invoke(app, ["split", "libro", "--from-index", "indice.txt"])
+
+    assert resultado.exit_code == 0
+    carpeta = proyecto / "00_inbox" / "libro"
+    assert sorted(p.name for p in carpeta.glob("*.md")) == [
+        "cap-01.md",
+        "cap-02.md",
+        "cap-03.md",
+    ]
+    assert "✓ 3 capítulos creados en" in resultado.output
+
+
+def test_from_index_dry_run_no_escribe(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text("LA ACCIÓN HUMANA\nLA SOCIEDAD\n", encoding="utf-8")
+
+    resultado = runner.invoke(
+        app, ["split", "libro", "--from-index", "indice.txt", "--dry-run"]
+    )
+
+    assert resultado.exit_code == 0
+    assert resultado.output.count("· ") == 2
+    assert "Se detectaron 2 secciones" in resultado.output
+    assert not (proyecto / "00_inbox" / "libro").exists()
+
+
+def test_from_index_con_llm_exit_2(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text("LA ACCIÓN HUMANA\n", encoding="utf-8")
+
+    resultado = runner.invoke(
+        app, ["split", "libro", "--from-index", "indice.txt", "--llm"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "--from-index no puede combinarse con --llm ni --pattern" in resultado.output
+
+
+def test_from_index_con_pattern_exit_2(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text("LA ACCIÓN HUMANA\n", encoding="utf-8")
+
+    resultado = runner.invoke(
+        app, ["split", "libro", "--from-index", "indice.txt", "--pattern", "^Cap"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "--from-index no puede combinarse con --llm ni --pattern" in resultado.output
+
+
+def test_indice_sin_titulos_exit_0_amarillo(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text("# solo comentarios\n\n   \n", encoding="utf-8")
+
+    resultado = runner.invoke(app, ["split", "libro", "--from-index", "indice.txt"])
+
+    assert resultado.exit_code == 0
+    assert "El índice 'indice.txt' no contiene ningún título." in resultado.output
+    assert not (proyecto / "00_inbox" / "libro").exists()
+
+
+def test_indice_inexistente_exit_2(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+
+    resultado = runner.invoke(app, ["split", "libro", "--from-index", "no-existe.txt"])
+
+    assert resultado.exit_code == 2
+    assert not (proyecto / "00_inbox" / "libro").exists()
+
+
+def test_titulo_del_indice_no_encontrado_avisa(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text(
+        "LA ACCIÓN HUMANA\nNO EXISTE\nLA SOCIEDAD\n", encoding="utf-8"
+    )
+
+    resultado = runner.invoke(app, ["split", "libro", "--from-index", "indice.txt"])
+
+    assert resultado.exit_code == 0
+    assert "Aviso: no se encontró 'NO EXISTE' en el cuerpo" in resultado.output
+    carpeta = proyecto / "00_inbox" / "libro"
+    assert sorted(p.name for p in carpeta.glob("*.md")) == [
+        "cap-01.md",
+        "cap-02.md",
+        "cap-03.md",
+    ]
+
+
+def test_ningun_titulo_del_indice_encontrado_exit_0_sin_carpeta(runner, proyecto):
+    _init(runner)
+    _escribir_doc(Path("00_inbox"), "Libro", CUERPO_PLANO)
+    Path("indice.txt").write_text("NO EXISTE\n", encoding="utf-8")
+
+    resultado = runner.invoke(app, ["split", "libro", "--from-index", "indice.txt"])
+
+    assert resultado.exit_code == 0
+    assert "No se encontró ningún título del índice en 'libro'" in resultado.output
+    assert not (proyecto / "00_inbox" / "libro").exists()

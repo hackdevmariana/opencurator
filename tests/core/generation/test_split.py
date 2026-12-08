@@ -11,6 +11,7 @@ import pytest
 from core.generation.split import (
     PuntoDivision,
     detectar_secciones,
+    detectar_secciones_desde_indices,
     dividir_en_capitulos,
 )
 from core.ingestion.assembler import ensamblar_documento
@@ -158,6 +159,88 @@ def test_llm_propaga_el_fallo():
         detectar_secciones("Capítulo 1\n", "llm", llm=Explota())
 
 
+# --- detección por índice ---------------------------------------------------
+
+CUERPO_PLANO = (
+    "Prefacio\nintro\n"
+    "CAPÍTULO PRIMERO. EL HOMBRE\nuno\n"
+    "CAPÍTULO SEGUNDO. LA SOCIEDAD\ndos\n"
+)
+
+
+def test_indice_encuentra_titulos_en_cuerpo_plano():
+    puntos = detectar_secciones_desde_indices(
+        CUERPO_PLANO,
+        ["CAPÍTULO PRIMERO. EL HOMBRE", "CAPÍTULO SEGUNDO. LA SOCIEDAD"],
+    )
+
+    assert puntos == [
+        PuntoDivision(
+            CUERPO_PLANO.index("CAPÍTULO PRIMERO. EL HOMBRE"),
+            "CAPÍTULO PRIMERO. EL HOMBRE",
+        ),
+        PuntoDivision(
+            CUERPO_PLANO.index("CAPÍTULO SEGUNDO. LA SOCIEDAD"),
+            "CAPÍTULO SEGUNDO. LA SOCIEDAD",
+        ),
+    ]
+
+
+def test_indice_ignora_titulo_ausente():
+    puntos = detectar_secciones_desde_indices(
+        CUERPO_PLANO,
+        ["NO EXISTE", "CAPÍTULO SEGUNDO. LA SOCIEDAD"],
+    )
+
+    assert [p.titulo_seccion for p in puntos] == ["CAPÍTULO SEGUNDO. LA SOCIEDAD"]
+
+
+def test_indice_sin_coincidencias_devuelve_vacio():
+    assert detectar_secciones_desde_indices(CUERPO_PLANO, ["NO EXISTE"]) == []
+    assert detectar_secciones_desde_indices(CUERPO_PLANO, []) == []
+
+
+def test_indice_prefiere_el_encabezado_real_sobre_el_toc():
+    cuerpo = (
+        "ÍNDICE\n"
+        "CAPÍTULO 1. LA ACCIÓN ......... 3\n"
+        "cuerpo\n"
+        "CAPÍTULO 1. LA ACCIÓN\nuno\n"
+    )
+
+    puntos = detectar_secciones_desde_indices(cuerpo, ["CAPÍTULO 1. LA ACCIÓN"])
+
+    assert puntos == [
+        PuntoDivision(cuerpo.index("CAPÍTULO 1. LA ACCIÓN\nuno"), "CAPÍTULO 1. LA ACCIÓN")
+    ]
+
+
+def test_indice_usa_la_primera_coincidencia_libre_como_fallback():
+    cuerpo = "bla bla Capítulo 1 bla\nmás texto\n"
+
+    puntos = detectar_secciones_desde_indices(cuerpo, ["Capítulo 1"])
+
+    assert puntos == [PuntoDivision(cuerpo.index("Capítulo 1"), "Capítulo 1")]
+
+
+def test_indice_normaliza_mayusculas_tildes_y_saltos_de_linea():
+    cuerpo = "CAPÍTULO I. LA ACCIÓN\nHUMANA\nuno\n"
+
+    puntos = detectar_secciones_desde_indices(
+        cuerpo, ["capítulo i. la accion humana"]
+    )
+
+    assert puntos == [PuntoDivision(0, "capítulo i. la accion humana")]
+
+
+def test_indice_deduplica_titulos_repetidos():
+    cuerpo = "Capítulo 1\nuno\nCapítulo 1\ndos\n"
+
+    puntos = detectar_secciones_desde_indices(cuerpo, ["Capítulo 1", "Capítulo 1"])
+
+    assert puntos == [PuntoDivision(0, "Capítulo 1")]
+
+
 # --- división en capítulos --------------------------------------------------
 
 
@@ -254,3 +337,49 @@ def test_division_con_llm(proyecto: Path):
 
     assert len(rutas) == 2  # el preámbulo se convierte en el primer capítulo
     assert len(llm.prompts) == 1
+
+
+def test_division_por_indice_escribe_capitulos(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Libro",
+        "Prefacio\nintro\nLA ACCIÓN HUMANA\nuno\nLA SOCIEDAD\ndos\n",
+    )
+
+    rutas = dividir_en_capitulos(
+        proyecto,
+        "libro",
+        "heuristica",
+        titulos_indice=["LA ACCIÓN HUMANA", "LA SOCIEDAD"],
+    )
+
+    assert [ruta.name for ruta in rutas] == ["cap-01.md", "cap-02.md", "cap-03.md"]
+    primero = DocumentoMetadata.desde_markdown(rutas[0].read_text(encoding="utf-8"))
+    assert primero.titulo == "Libro"
+    assert primero.numero_capitulo == 1
+    assert "Prefacio" in rutas[0].read_text(encoding="utf-8")
+    segundo = DocumentoMetadata.desde_markdown(rutas[1].read_text(encoding="utf-8"))
+    assert segundo.titulo == "Libro — LA ACCIÓN HUMANA"
+    assert "uno" in rutas[1].read_text(encoding="utf-8")
+    assert "dos" not in rutas[1].read_text(encoding="utf-8")
+
+
+def test_division_por_indice_ignora_la_estrategia(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Libro", "LA ACCIÓN HUMANA\nuno\n")
+
+    rutas = dividir_en_capitulos(
+        proyecto, "libro", "llm", titulos_indice=["LA ACCIÓN HUMANA"]
+    )
+
+    assert [ruta.name for ruta in rutas] == ["cap-01.md"]
+
+
+def test_division_por_indice_sin_coincidencias_no_escribe(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Libro", "Solo texto sin encabezados.\n")
+
+    rutas = dividir_en_capitulos(
+        proyecto, "libro", "llm", titulos_indice=["NO EXISTE"]
+    )
+
+    assert rutas == []
+    assert not (proyecto / "00_inbox" / "libro").exists()

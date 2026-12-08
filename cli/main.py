@@ -3,6 +3,7 @@
 Spec: openspec/changes/add-cli-layer/specs/cli-layer/spec.md
 Spec: openspec/changes/add-note-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-review-works/specs/cli-layer/spec.md
+Spec: openspec/changes/add-split-from-index/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -682,6 +683,17 @@ def generate_quotes(
     )
 
 
+def _leer_indice(ruta: Path) -> List[str]:
+    """Read one chapter title per line; blank lines and ``#`` comments are skipped."""
+    titulos: List[str] = []
+    for linea in ruta.read_text(encoding="utf-8").splitlines():
+        limpia = linea.strip()
+        if not limpia or limpia.startswith("#"):
+            continue
+        titulos.append(limpia)
+    return titulos
+
+
 @app.command("split")
 @_manejar_errores
 def split(
@@ -694,6 +706,11 @@ def split(
         "--pattern",
         help="Regex personalizado (reemplaza los patrones por defecto)",
     ),
+    from_index: Optional[str] = typer.Option(
+        None,
+        "--from-index",
+        help="Fichero con un título de capítulo por línea",
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Solo mostrar dónde dividiría"
     ),
@@ -702,10 +719,29 @@ def split(
     ),
 ) -> None:
     """Divide un documento largo en capítulos dentro de una carpeta."""
-    from core.generation.split import detectar_secciones, dividir_en_capitulos
+    from core.generation.split import (
+        detectar_secciones,
+        detectar_secciones_desde_indices,
+        dividir_en_capitulos,
+    )
     from core.query import leer_documento
 
+    if from_index is not None and (llm or pattern is not None):
+        raise ValueError(
+            "--from-index no puede combinarse con --llm ni --pattern."
+        )
+
     base = Path.cwd()
+    titulos_indice: Optional[List[str]] = None
+    if from_index is not None:
+        titulos_indice = _leer_indice(Path(from_index))
+        if not titulos_indice:
+            rich.print(
+                f"[yellow]El índice '{escape(from_index)}' "
+                "no contiene ningún título.[/yellow]"
+            )
+            raise typer.Exit(code=0)
+
     doc, cuerpo = leer_documento(base, documento)
     estrategia = "llm" if llm else "heuristica"
 
@@ -714,7 +750,30 @@ def split(
             return None
         return crear_llm(load_config())
 
-    if dry_run:
+    def _mostrar_puntos(puntos) -> None:
+        for punto in puntos:
+            rich.print(f"· {punto.posicion} — {escape(punto.titulo_seccion)}")
+        rich.print(
+            f"Se detectaron [bold]{len(puntos)}[/bold] secciones en "
+            f"'{escape(doc.titulo)}'."
+        )
+
+    if titulos_indice is not None:
+        puntos = detectar_secciones_desde_indices(cuerpo, titulos_indice)
+        encontrados = {punto.titulo_seccion for punto in puntos}
+        for titulo in titulos_indice:
+            if titulo not in encontrados:
+                rich.print(
+                    f"[yellow]Aviso: no se encontró '{escape(titulo)}' "
+                    "en el cuerpo[/yellow]"
+                )
+        if not puntos:
+            rich.print(
+                "[yellow]No se encontró ningún título del índice en "
+                f"'{escape(documento)}'[/yellow]"
+            )
+            raise typer.Exit(code=0)
+    elif dry_run:
         puntos = detectar_secciones(
             cuerpo, estrategia, llm=_proveedor(), patron=pattern
         )
@@ -724,12 +783,9 @@ def split(
                 f"'{escape(documento)}'[/yellow]"
             )
             raise typer.Exit(code=0)
-        for punto in puntos:
-            rich.print(f"· {punto.posicion} — {escape(punto.titulo_seccion)}")
-        rich.print(
-            f"Se detectaron [bold]{len(puntos)}[/bold] secciones en "
-            f"'{escape(doc.titulo)}'."
-        )
+
+    if dry_run:
+        _mostrar_puntos(puntos)
         raise typer.Exit(code=0)
 
     try:
@@ -740,6 +796,7 @@ def split(
             llm=_proveedor(),
             patron=pattern,
             salida=Path(output) if output else None,
+            titulos_indice=titulos_indice,
         )
     except (OSError, ValueError):
         raise

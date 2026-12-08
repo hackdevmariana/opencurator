@@ -1,6 +1,7 @@
 """Document splitting into chapter files.
 
 Spec: openspec/changes/add-split-command/specs/core-generation/spec.md
+Spec: openspec/changes/add-split-from-index/specs/core-generation/spec.md
 
 Pure helpers (no Rich/Typer imports). Splitting reads and writes Markdown
 files; the LLM strategy is the only external service and it is injected.
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -177,6 +179,81 @@ def detectar_secciones(
     return sorted(puntos, key=lambda punto: punto.posicion)
 
 
+def _normalizar_con_mapa(texto: str) -> tuple[str, List[int]]:
+    """Casefolded, accent-stripped, space-collapsed text plus original indices.
+
+    Every whitespace run becomes a single space mapped to its first original
+    character, so titles wrapped over several lines still match their index
+    line and each normalized index maps back to the ORIGINAL string.
+    """
+    normalizado: List[str] = []
+    indices: List[int] = []
+    en_espacio = False
+    for indice, caracter in enumerate(texto):
+        if caracter.isspace():
+            if not en_espacio:
+                normalizado.append(" ")
+                indices.append(indice)
+                en_espacio = True
+            continue
+        en_espacio = False
+        descompuesto = unicodedata.normalize("NFD", caracter)
+        for parte in descompuesto:
+            if unicodedata.category(parte) == "Mn":
+                continue
+            for plegado in parte.casefold():
+                normalizado.append(plegado)
+                indices.append(indice)
+    return "".join(normalizado), indices
+
+
+def _posicion_del_titulo(
+    cuerpo: str, cuerpo_norm: str, mapa: List[int], aguja: str
+) -> Optional[int]:
+    """Offset of the title in the original body, preferring a line-end match."""
+    inicio = cuerpo_norm.find(aguja)
+    if inicio == -1:
+        return None
+    primera = mapa[inicio]
+    while inicio != -1:
+        fin_original = mapa[inicio + len(aguja) - 1] + 1
+        resto = cuerpo[fin_original:]
+        salto = resto.find("\n")
+        cola = resto if salto == -1 else resto[:salto]
+        if not cola.strip():
+            return mapa[inicio]
+        inicio = cuerpo_norm.find(aguja, inicio + 1)
+    return primera
+
+
+def detectar_secciones_desde_indices(
+    cuerpo: str, titulos: List[str]
+) -> List[PuntoDivision]:
+    """Locate a human-provided index of chapter titles in the body.
+
+    Titles are compared normalized (case, accents and whitespace insensitive);
+    for each one the first occurrence that ends a line wins, with fallback to
+    the first free occurrence. TOC lines (``TÍTULO ......... 12``) therefore
+    lose against the real heading. Returns the points sorted by position.
+    """
+    cuerpo_norm, mapa = _normalizar_con_mapa(cuerpo)
+    vistos: set[str] = set()
+    puntos: List[PuntoDivision] = []
+    for titulo in titulos:
+        limpio = " ".join(titulo.split())
+        if not limpio:
+            continue
+        aguja, _ = _normalizar_con_mapa(limpio)
+        if not aguja or aguja in vistos:
+            continue
+        vistos.add(aguja)
+        posicion = _posicion_del_titulo(cuerpo, cuerpo_norm, mapa, aguja)
+        if posicion is None:
+            continue
+        puntos.append(PuntoDivision(posicion, limpio))
+    return sorted(puntos, key=lambda punto: punto.posicion)
+
+
 def _cuerpo_sin_frontmatter(texto: str) -> str:
     partes = texto.split("---", 2)
     return partes[2].strip() if len(partes) >= 3 else ""
@@ -205,17 +282,22 @@ def dividir_en_capitulos(
     llm: Optional[LLMProvider] = None,
     patron: Optional[str] = None,
     salida: Optional[Path] = None,
+    titulos_indice: Optional[List[str]] = None,
 ) -> List[Path]:
     """Split a document into ``cap-NN.md`` chapter files.
 
-    Returns the written paths in chapter order; an empty list when no section
-    is detected.
+    When ``titulos_indice`` is given, detection uses that index instead of
+    ``estrategia`` (``llm`` and ``patron`` are ignored). Returns the written
+    paths in chapter order; an empty list when no section is detected.
     """
     ruta, doc, cuerpo = _resolver(base, id_documento)
     encabezado = f"# {doc.titulo}"
     if cuerpo.startswith(encabezado):
         cuerpo = cuerpo[len(encabezado) :].lstrip("\n")
-    puntos = detectar_secciones(cuerpo, estrategia, llm=llm, patron=patron)
+    if titulos_indice is not None:
+        puntos = detectar_secciones_desde_indices(cuerpo, titulos_indice)
+    else:
+        puntos = detectar_secciones(cuerpo, estrategia, llm=llm, patron=patron)
     if not puntos:
         return []
     if puntos[0].posicion > 0:
