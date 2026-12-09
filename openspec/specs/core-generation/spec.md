@@ -637,6 +637,17 @@ one-element array) and MUST raise `ValueError` when nothing can be recovered;
 candidate (any ids present in the answer are ignored), and an answer of `[]`
 MUST produce no proposal for that candidate without raising.
 
+In candidate mode, after an answer has been recovered and before the
+`RelacionPropuesta` is constructed, the function MUST rewrite the recovered
+`justificacion`: every literal occurrence of `Documento A` MUST be replaced
+with the origin document's `titulo` and every literal occurrence of
+`Documento B` with the destination document's `titulo`, both resolved with
+`leer_metadatos`. The substitution MUST be case-sensitive and exact (plain
+string replacement, no regular expressions), applied to the already-recovered
+justification, and the titles MUST be used verbatim. In the default
+whole-library mode (`candidatos=None`) this rewrite MUST NOT be applied,
+because no single origen/destino pair is known per answer.
+
 In both modes each element MUST become a `RelacionPropuesta`; elements missing
 required fields or with a non-numeric `confianza` MUST be discarded. The
 function MUST discard proposals whose `confianza` is below `min_confianza` or
@@ -740,4 +751,16 @@ modify any file.
 #### Scenario: candidate answers respect the threshold
 - **WHEN** a candidate answer carries confianza 0.5 with `min_confianza=0.7`
 - **THEN** no proposal is returned for that candidate and the run continues
+
+#### Scenario: candidate justifications carry the real titles
+- **WHEN** a candidate answer has `justificacion` "Documento A apoya a Documento B porque comparten tesis"
+- **THEN** the returned proposal's `justificacion` contains the origin and destination titles and no literal `Documento A` or `Documento B`
+
+#### Scenario: the whole-library mode does not rewrite justifications
+- **WHEN** a `candidatos=None` answer contains `Documento A` inside a `justificacion`
+- **THEN** that text is kept verbatim in the returned proposal
+
+#### Scenario: the rewrite is case-sensitive and exact
+- **WHEN** a candidate answer writes `documento a` in lower case inside the `justificacion`
+- **THEN** it is not replaced
 
