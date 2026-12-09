@@ -2,6 +2,7 @@
 
 Spec: openspec/changes/add-analyze-relations/specs/core-generation/spec.md
 Spec: openspec/changes/2026-12-09-add-analyze-relations-candidates/specs/core-generation/spec.md
+Spec: openspec/changes/2026-12-09-fix-relation-justification-titles/specs/core-generation/spec.md
 """
 
 from __future__ import annotations
@@ -12,7 +13,13 @@ from typing import Callable
 
 from core.generation.quotes import _extraer_items
 from core.ingestion.llm_provider import LLMProvider
-from core.query import ParCandidato, leer_documento, leer_relaciones, listar_documentos
+from core.query import (
+    ParCandidato,
+    leer_documento,
+    leer_metadatos,
+    leer_relaciones,
+    listar_documentos,
+)
 from schemas.relacion import TIPOS_RELACION
 
 PALABRAS_RESUMEN = 500
@@ -145,8 +152,27 @@ def analizar_relaciones(
     existentes: dict[str, set[tuple[str, str]]] = {}
     propuestas: list[RelacionPropuesta] = []
     vistos: set[tuple[str, str, str]] = set()
+    titulos: dict[str, str] = {}
     for origen_cand, destino_cand, respuesta in respuestas:
+        # In candidate mode the labels in the justification are rewritten to the
+        # real titles; the whole-library answer has no known pair, so it is left
+        # untouched.
+        titulos_par: tuple[str, str] | None = None
+        if origen_cand:
+            titulos_par = (
+                _titulo_documento(base, origen_cand, titulos),
+                _titulo_documento(base, destino_cand, titulos),
+            )
         for elemento in _extraer_items(respuesta):
+            if titulos_par is not None and isinstance(elemento, dict):
+                justificacion = elemento.get("justificacion")
+                if isinstance(justificacion, str):
+                    elemento = {
+                        **elemento,
+                        "justificacion": _reemplazar_documentos(
+                            justificacion, titulos_par[0], titulos_par[1]
+                        ),
+                    }
             propuesta = _construir(elemento, origen_cand, destino_cand)
             if propuesta is None:
                 continue
@@ -181,6 +207,22 @@ def _resumen_para_prompt(base: Path, doc_id: str) -> str:
     if doc.resumen and doc.resumen.strip():
         return doc.resumen.strip()
     return " ".join(cuerpo.split()[:PALABRAS_RESUMEN])
+
+
+def _reemplazar_documentos(texto: str, titulo_a: str, titulo_b: str) -> str:
+    """Replace the literal ``Documento A``/``Documento B`` labels with titles.
+
+    Case-sensitive, exact substitution (no regular expressions): only the exact
+    labels written by the candidate prompt are rewritten, in order.
+    """
+    return texto.replace("Documento A", titulo_a).replace("Documento B", titulo_b)
+
+
+def _titulo_documento(base: Path, doc_id: str, cache: dict[str, str]) -> str:
+    """Return a document title, memoising per id (candidates repeat documents)."""
+    if doc_id not in cache:
+        cache[doc_id] = leer_metadatos(base, doc_id).titulo
+    return cache[doc_id]
 
 
 def _construir(

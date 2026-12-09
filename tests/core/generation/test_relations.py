@@ -519,3 +519,71 @@ def test_candidato_descarta_tipo_invalido_y_relacion_existente(proyecto: Path):
     )
 
     assert propuestas == []
+
+
+def test_candidato_justificacion_usa_titulos_reales(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(
+        json.dumps(
+            {
+                "tipo": "apoya",
+                "justificacion": "Documento A apoya a Documento B porque comparten tesis.",
+                "confianza": 0.9,
+            }
+        )
+    )
+
+    propuestas = analizar_relaciones(
+        proyecto,
+        llm,
+        candidatos=[ParCandidato("alfa", "beta", {"autor_compartido": ["Ana"]})],
+    )
+
+    assert len(propuestas) == 1
+    assert propuestas[0].justificacion == "Alfa apoya a Beta porque comparten tesis."
+    assert "Documento A" not in propuestas[0].justificacion
+    assert "Documento B" not in propuestas[0].justificacion
+
+
+def test_modo_sin_candidatos_no_reescribe_justificacion(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(
+        json.dumps(
+            [
+                {
+                    "origen": "alfa",
+                    "destino": "beta",
+                    "tipo": "apoya",
+                    "justificacion": "Documento A apoya a Documento B.",
+                    "confianza": 0.9,
+                }
+            ]
+        )
+    )
+
+    propuestas = analizar_relaciones(proyecto, llm)
+
+    assert len(propuestas) == 1
+    assert propuestas[0].justificacion == "Documento A apoya a Documento B."
+
+
+def test_reescritura_es_case_sensitive(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(
+        json.dumps(
+            {
+                "tipo": "apoya",
+                "justificacion": "documento a y documento b no se sustituyen.",
+                "confianza": 0.9,
+            }
+        )
+    )
+
+    propuestas = analizar_relaciones(
+        proyecto,
+        llm,
+        candidatos=[ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]})],
+    )
+
+    assert len(propuestas) == 1
+    assert propuestas[0].justificacion == "documento a y documento b no se sustituyen."
