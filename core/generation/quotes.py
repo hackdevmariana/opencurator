@@ -146,10 +146,10 @@ def _extraer_items(respuesta: str) -> list:
     """Recover the list of items from an LLM answer.
 
     Handles a pure JSON array, JSON wrapped in a Markdown code fence, JSON
-    mixed with explanatory text, a single object with a ``texto`` key, an
-    object wrapping the array (e.g. ``{"citas": [...]}``) and a bare list of
-    quoted strings. Raises ``ValueError`` when nothing can be recovered so
-    parse errors never look like "no quotes found".
+    mixed with explanatory text, a single object (returned as a one-element
+    list), an object wrapping the array (e.g. ``{"citas": [...]}``) and a bare
+    list of quoted strings. Raises ``ValueError`` when nothing can be recovered
+    so parse errors never look like "no quotes found".
     """
     texto = respuesta.strip()
     texto = re.sub(r"^```[a-zA-Z]*\s*", "", texto)
@@ -169,7 +169,7 @@ def _extraer_items(respuesta: str) -> list:
         for valor in datos.values():
             if isinstance(valor, list):
                 return valor
-        return []
+        return [datos]
 
     candidatas = re.findall(r'"([^"\n]+)"', segmento) or re.findall(
         r"'([^'\n]+)'", segmento

@@ -5,6 +5,7 @@ Spec: openspec/changes/add-note-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-review-works/specs/cli-layer/spec.md
 Spec: openspec/changes/add-split-from-index/specs/cli-layer/spec.md
 Spec: openspec/changes/add-link-command/specs/cli-layer/spec.md
+Spec: openspec/changes/add-analyze-relations/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -13,6 +14,7 @@ conversion, metadata extraction and assembly to ``core.ingestion``.
 import csv
 import difflib
 import functools
+import json
 import re
 import shutil
 import subprocess
@@ -85,6 +87,7 @@ from core.generation.quotes import (
     extraer_citas_tema,
     renderizar_citas,
 )
+from core.generation.relations import analizar_relaciones
 from schemas.documento import DocumentoMetadata, slugificar
 
 from .config import (
@@ -1374,6 +1377,80 @@ def link(
         )
         return
     rich.print("[yellow]La relación ya existe[/yellow]")
+
+
+def _avisar_sin_relaciones(umbral: float) -> None:
+    rich.print(
+        "[yellow]No se encontraron relaciones con confianza >= "
+        f"{umbral}[/yellow]"
+    )
+
+
+@app.command("analyze-relations")
+@_manejar_errores
+def analyze_relations(
+    min_confianza: float = typer.Option(
+        0.7, "--min-confianza", help="Confianza mínima de las propuestas (0.0-1.0)"
+    ),
+    output: Optional[str] = typer.Option(
+        None, "--output", help="Guardar las propuestas en un archivo JSON"
+    ),
+) -> None:
+    """Propone relaciones tipadas entre documentos usando el LLM."""
+    config = load_config()
+    llm = crear_llm(config)
+
+    try:
+        propuestas = analizar_relaciones(Path.cwd(), llm, min_confianza)
+    except (OSError, ValueError):
+        raise
+    except Exception as exc:  # fallo del proveedor LLM
+        raise ValueError(f"Fallo al analizar relaciones: {exc}") from exc
+
+    if output:
+        ruta = Path(output)
+        ruta.write_text(
+            json.dumps(
+                [
+                    {
+                        "origen": propuesta.origen,
+                        "destino": propuesta.destino,
+                        "tipo": propuesta.tipo,
+                        "justificacion": propuesta.justificacion,
+                        "confianza": propuesta.confianza,
+                    }
+                    for propuesta in propuestas
+                ],
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        if not propuestas:
+            _avisar_sin_relaciones(min_confianza)
+        rich.print(f"[green]✓ Propuestas escritas en {escape(output)}[/green]")
+        return
+
+    if not propuestas:
+        _avisar_sin_relaciones(min_confianza)
+        return
+
+    tabla = Table(title="Relaciones propuestas", box=None)
+    tabla.add_column("Origen")
+    tabla.add_column("Destino")
+    tabla.add_column("Tipo")
+    tabla.add_column("Confianza", justify="right")
+    tabla.add_column("Justificación")
+    for propuesta in propuestas:
+        tabla.add_row(
+            escape(propuesta.origen),
+            escape(propuesta.destino),
+            escape(propuesta.tipo),
+            f"{propuesta.confianza:.2f}",
+            escape(propuesta.justificacion),
+        )
+    rich.print(tabla)
 
 
 def _tabla_conteo(

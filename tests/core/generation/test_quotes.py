@@ -473,6 +473,10 @@ def test_parser_acepta_objeto_unico():
     assert _extraer_items(json.dumps(item)) == [item]
 
 
+def test_parser_envuelve_objeto_unico_sin_texto():
+    assert _extraer_items(json.dumps({"a": 1})) == [{"a": 1}]
+
+
 def test_parser_extrae_cadenas_sin_corchetes():
     respuesta = f'"{CITA_INICIO}"\n"{CITA_FINAL}"'
     assert _extraer_items(respuesta) == [CITA_INICIO, CITA_FINAL]

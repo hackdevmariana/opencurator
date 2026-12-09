@@ -1,0 +1,140 @@
+"""LLM-assisted proposal of typed relations between documents.
+
+Spec: openspec/changes/add-analyze-relations/specs/core-generation/spec.md
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from core.generation.quotes import _extraer_items
+from core.ingestion.llm_provider import LLMProvider
+from core.query import leer_documento, leer_relaciones, listar_documentos
+from schemas.relacion import TIPOS_RELACION
+
+PALABRAS_RESUMEN = 500
+
+
+@dataclass(frozen=True)
+class RelacionPropuesta:
+    """A typed relation candidate produced by the LLM (never persisted)."""
+
+    origen: str
+    destino: str
+    tipo: str
+    justificacion: str
+    confianza: float
+
+
+def prompt_relaciones(documentos: list[tuple[str, str]]) -> str:
+    """Build the Spanish prompt asking for a JSON array of relations."""
+    ids = ", ".join(doc_id for doc_id, _ in documentos)
+    listado = "\n".join(f"- {doc_id}: {resumen}" for doc_id, resumen in documentos)
+    tipos = ", ".join(TIPOS_RELACION)
+    return (
+        "Dados estos documentos con sus resúmenes, identifica relaciones "
+        "explícitas entre ellos.\n\n"
+        f"Documentos válidos (los únicos permitidos como origen y destino): "
+        f"{ids}.\n\n"
+        "Para cada relación, indica: origen, destino, tipo (uno de: "
+        f"{tipos}), justificación (1-2 frases) y confianza (0.0 a 1.0).\n\n"
+        "Reglas:\n"
+        "- origen y destino DEBEN ser exactamente uno de los ids listados "
+        "arriba. No inventes documentos.\n"
+        "- tipo DEBE ser exactamente una de las 7 palabras listadas. No "
+        "inventes tipos.\n"
+        "- Responde únicamente con un ARRAY JSON, incluso con una sola "
+        "relación. Ejemplo:\n"
+        '[{"origen": "alfa", "destino": "beta", "tipo": "apoya", '
+        '"justificacion": "Comparten la misma tesis.", "confianza": 0.9}]\n'
+        "- Si no hay relaciones válidas, devuelve [].\n\n"
+        "Resumen de los documentos:\n"
+        f"{listado}"
+    )
+
+
+def analizar_relaciones(
+    base: Path, llm: LLMProvider, min_confianza: float = 0.7
+) -> list[RelacionPropuesta]:
+    """Ask the LLM for relations and return only the valid, non-duplicate ones.
+
+    Raises ``FileNotFoundError`` for a missing project, ``ValueError`` for an
+    out-of-range threshold or an answer without recoverable JSON.
+    """
+    if not 0.0 <= min_confianza <= 1.0:
+        raise ValueError(
+            f"min_confianza inválido: {min_confianza}. "
+            "Debe estar entre 0.0 y 1.0."
+        )
+    resumenes = listar_documentos(base)
+    if not resumenes:
+        return []
+    ids = {resumen.id for resumen in resumenes}
+    documentos = [
+        (resumen.id, _resumen_para_prompt(base, resumen.id)) for resumen in resumenes
+    ]
+
+    respuesta = llm.generar(prompt_relaciones(documentos))
+    print(f"DEBUG LLM RAW OUTPUT:\n{respuesta}\n---END DEBUG---")
+    existentes: dict[str, set[tuple[str, str]]] = {}
+    propuestas: list[RelacionPropuesta] = []
+    vistos: set[tuple[str, str, str]] = set()
+    for elemento in _extraer_items(respuesta):
+        propuesta = _construir(elemento)
+        if propuesta is None:
+            continue
+        if not 0.0 <= propuesta.confianza <= 1.0:
+            continue
+        if propuesta.confianza < min_confianza:
+            continue
+        if propuesta.tipo not in TIPOS_RELACION:
+            continue
+        if propuesta.origen not in ids or propuesta.destino not in ids:
+            continue
+        if propuesta.origen == propuesta.destino:
+            continue
+        clave = (propuesta.origen, propuesta.destino, propuesta.tipo)
+        if clave in vistos:
+            continue
+        if propuesta.origen not in existentes:
+            existentes[propuesta.origen] = {
+                (relacion.destino, relacion.tipo)
+                for relacion in leer_relaciones(base, propuesta.origen)
+            }
+        if (propuesta.destino, propuesta.tipo) in existentes[propuesta.origen]:
+            continue
+        vistos.add(clave)
+        propuestas.append(propuesta)
+
+    return sorted(propuestas, key=lambda p: (p.origen, p.destino, p.tipo))
+
+
+def _resumen_para_prompt(base: Path, doc_id: str) -> str:
+    doc, cuerpo = leer_documento(base, doc_id)
+    if doc.resumen and doc.resumen.strip():
+        return doc.resumen.strip()
+    return " ".join(cuerpo.split()[:PALABRAS_RESUMEN])
+
+
+def _construir(elemento: object) -> RelacionPropuesta | None:
+    if not isinstance(elemento, dict):
+        return None
+    try:
+        origen = elemento["origen"]
+        destino = elemento["destino"]
+        tipo = elemento["tipo"]
+        justificacion = elemento["justificacion"]
+        confianza = float(elemento["confianza"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    campos = (origen, destino, tipo, justificacion)
+    if not all(isinstance(valor, str) and valor.strip() for valor in campos):
+        return None
+    return RelacionPropuesta(
+        origen=origen.strip(),
+        destino=destino.strip(),
+        tipo=tipo.strip(),
+        justificacion=justificacion.strip(),
+        confianza=confianza,
+    )
