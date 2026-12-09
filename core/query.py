@@ -5,6 +5,7 @@ Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 Spec: openspec/changes/add-review-works/specs/core-query/spec.md
 Spec: openspec/changes/add-link-command/specs/core-query/spec.md
+Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -18,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Any, Iterable, List, Optional
 
 from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
@@ -54,6 +55,13 @@ class ResultadoBusqueda:
     id: str
     titulo: str
     snippet: str
+
+
+@dataclass(frozen=True)
+class ParCandidato:
+    origen: str  # id del documento origen
+    destino: str  # id del documento destino
+    señales: dict[str, Any]  # señales detectadas
 
 
 @dataclass(frozen=True)
@@ -127,6 +135,99 @@ def listar_documentos(
             )
         )
     return sorted(resumenes, key=lambda item: item.id)
+
+
+def _autores_compartidos(
+    origen: DocumentoMetadata, destino: DocumentoMetadata
+) -> list[str]:
+    """Authors shared by both documents, in the origin's order and spelling."""
+    if not origen.autor or not destino.autor:
+        return []
+    claves_destino = {
+        clave
+        for clave in (normalizar_autor(forma) for forma in destino.autor)
+        if clave
+    }
+    compartidos: List[str] = []
+    vistas: set[str] = set()
+    for forma in origen.autor:
+        if not forma:
+            continue
+        clave = normalizar_autor(forma)
+        if not clave or clave in vistas or clave not in claves_destino:
+            continue
+        vistas.add(clave)
+        compartidos.append(forma)
+    return compartidos
+
+
+def _valores_compartidos(origen: list[str], destino: list[str]) -> list[str]:
+    """Exact-string intersection preserving the origin's order."""
+    presentes = set(destino)
+    compartidos: List[str] = []
+    for valor in origen:
+        if valor and valor in presentes and valor not in compartidos:
+            compartidos.append(valor)
+    return compartidos
+
+
+def _cita_directa(
+    origen: DocumentoMetadata, destino: DocumentoMetadata
+) -> Optional[str]:
+    """``"<citing> cita a <cited>"`` when a source cites the other title."""
+    titulo_destino = slugificar(destino.titulo)
+    if titulo_destino and any(
+        fuente.titulo and slugificar(fuente.titulo) == titulo_destino
+        for fuente in origen.fuentes
+    ):
+        return f"{origen.id} cita a {destino.id}"
+    titulo_origen = slugificar(origen.titulo)
+    if titulo_origen and any(
+        fuente.titulo and slugificar(fuente.titulo) == titulo_origen
+        for fuente in destino.fuentes
+    ):
+        return f"{destino.id} cita a {origen.id}"
+    return None
+
+
+def detectar_candidatos(base: Path) -> list[ParCandidato]:
+    """Pairs of documents sharing authors, concepts, tags or citations.
+
+    Every unordered pair is evaluated once, with ``origen`` being the document
+    that comes first in ``listar_documentos`` order (by id). Only non-empty
+    signals appear in ``señales`` and pairs without any signal are dropped.
+    The result is ordered by (origen, destino). No LLM and no file writes.
+    """
+    documentos = [
+        leer_metadatos(base, resumen.id) for resumen in listar_documentos(base)
+    ]
+    candidatos: List[ParCandidato] = []
+    for indice, origen in enumerate(documentos):
+        for destino in documentos[indice + 1 :]:
+            if origen.id == destino.id:
+                continue
+            señales: dict[str, Any] = {}
+            autores = _autores_compartidos(origen, destino)
+            if autores:
+                señales["autor_compartido"] = autores
+            conceptos = _valores_compartidos(origen.conceptos, destino.conceptos)
+            if conceptos:
+                señales["conceptos_compartidos"] = conceptos
+            tags = _valores_compartidos(origen.tags, destino.tags)
+            if tags:
+                señales["tags_compartidos"] = tags
+            cita = _cita_directa(origen, destino)
+            if cita:
+                señales["cita_directa"] = cita
+            if señales:
+                candidatos.append(
+                    ParCandidato(
+                        origen=origen.id, destino=destino.id, señales=señales
+                    )
+                )
+    return sorted(
+        candidatos, key=lambda candidato: (candidato.origen, candidato.destino)
+    )
 
 
 def _resolver_documento(

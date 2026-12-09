@@ -4,6 +4,7 @@ Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 Spec: openspec/changes/add-review-works/specs/core-query/spec.md
+Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
 """
 
 from dataclasses import FrozenInstanceError
@@ -26,6 +27,7 @@ from core.query import (
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
+    detectar_candidatos,
     estadisticas,
     leer_documento,
     leer_glosario,
@@ -52,6 +54,7 @@ def _escribir_doc(
     conceptos=None,
     autor=None,
     estado: str = "borrador",
+    fuente=None,
 ) -> Path:
     propuestos = {
         "titulo": titulo,
@@ -64,7 +67,8 @@ def _escribir_doc(
     doc = ensamblar_documento(
         cuerpo,
         propuestos,
-        {
+        fuente
+        or {
             "id": "fuente-origen",
             "tipo": "pdf",
             "archivo_original": "origen.pdf",
@@ -705,3 +709,145 @@ def test_estadisticas_cuenta_relaciones_por_tipo(proyecto: Path):
 
     assert datos.relaciones_totales == 3
     assert list(datos.relaciones_por_tipo.items()) == [("refuta", 2), ("apoya", 1)]
+
+
+def _tres_documentos(proyecto: Path) -> None:
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Alfa",
+        doc_id="alfa",
+        autor=["Ludwig von Mises"],
+        conceptos=["economía"],
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Beta",
+        doc_id="beta",
+        autor=["Ludwig Mises"],
+        conceptos=["liberalismo"],
+    )
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Gamma",
+        doc_id="gamma",
+        conceptos=["liberalismo"],
+        tags=["clásico"],
+    )
+
+
+def test_detectar_candidatos_autores_conceptos_y_sin_senales(proyecto: Path):
+    _tres_documentos(proyecto)
+
+    candidatos = detectar_candidatos(proyecto)
+
+    assert [(c.origen, c.destino) for c in candidatos] == [
+        ("alfa", "beta"),
+        ("beta", "gamma"),
+    ]
+    assert candidatos[0].señales == {"autor_compartido": ["Ludwig von Mises"]}
+    assert candidatos[1].señales == {"conceptos_compartidos": ["liberalismo"]}
+
+
+def test_detectar_candidatos_tags_compartidos(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox", "Alfa", doc_id="alfa", tags=["liberalismo"]
+    )
+    _escribir_doc(
+        proyecto / "10_docs", "Beta", doc_id="beta", tags=["liberalismo"]
+    )
+
+    candidatos = detectar_candidatos(proyecto)
+
+    assert len(candidatos) == 1
+    assert candidatos[0].señales == {"tags_compartidos": ["liberalismo"]}
+
+
+def test_detectar_candidatos_ordena_por_origen_y_destino(proyecto: Path):
+    for doc_id in ("gamma", "alfa", "beta"):
+        _escribir_doc(
+            proyecto / "10_docs",
+            doc_id.title(),
+            doc_id=doc_id,
+            autor=["Ana Pérez"],
+        )
+
+    candidatos = detectar_candidatos(proyecto)
+
+    assert [(c.origen, c.destino) for c in candidatos] == [
+        ("alfa", "beta"),
+        ("alfa", "gamma"),
+        ("beta", "gamma"),
+    ]
+
+
+def test_detectar_candidatos_cita_directa_del_origen(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Alfa",
+        doc_id="alfa",
+        fuente={
+            "id": "fuente-beta",
+            "tipo": "pdf",
+            "archivo_original": "beta.pdf",
+            "titulo": "Beta",
+        },
+    )
+    _escribir_doc(proyecto / "10_docs", "Beta", doc_id="beta")
+
+    candidatos = detectar_candidatos(proyecto)
+
+    assert candidatos[0].señales == {"cita_directa": "alfa cita a beta"}
+
+
+def test_detectar_candidatos_cita_directa_del_destino(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    _escribir_doc(
+        proyecto / "10_docs",
+        "Beta",
+        doc_id="beta",
+        fuente={
+            "id": "fuente-alfa",
+            "tipo": "pdf",
+            "archivo_original": "alfa.pdf",
+            "titulo": "Alfa",
+        },
+    )
+
+    candidatos = detectar_candidatos(proyecto)
+
+    assert candidatos[0].señales == {"cita_directa": "beta cita a alfa"}
+
+
+def test_detectar_candidatos_proyecto_vacio(proyecto: Path):
+    assert detectar_candidatos(proyecto) == []
+
+
+def test_detectar_candidatos_falla_sin_proyecto(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        detectar_candidatos(tmp_path)
+
+
+def test_detectar_candidatos_no_modifica_archivos(proyecto: Path):
+    _tres_documentos(proyecto)
+    antes = {
+        ruta: ruta.read_bytes()
+        for ruta in sorted(proyecto.rglob("*"))
+        if ruta.is_file()
+    }
+
+    detectar_candidatos(proyecto)
+
+    despues = {
+        ruta: ruta.read_bytes()
+        for ruta in sorted(proyecto.rglob("*"))
+        if ruta.is_file()
+    }
+    assert despues == antes
+
+
+def test_par_candidato_es_inmutable(proyecto: Path):
+    _tres_documentos(proyecto)
+    candidato = detectar_candidatos(proyecto)[0]
+
+    with pytest.raises(FrozenInstanceError):
+        candidato.origen = "otro"

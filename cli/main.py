@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -72,6 +73,7 @@ from core.query import (
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
+    detectar_candidatos,
     estadisticas,
     listar_obras_por_autor,
 )
@@ -1451,6 +1453,36 @@ def analyze_relations(
             escape(propuesta.justificacion),
         )
     rich.print(tabla)
+
+
+@app.command("detect-candidates")
+@_manejar_errores
+def detect_candidates(
+    output: Optional[str] = typer.Option(
+        None, "--output", help="Ruta del archivo JSON de candidatos"
+    ),
+) -> None:
+    """Detecta pares de documentos con señales de relación sin usar el LLM."""
+    candidatos = detectar_candidatos(Path.cwd())
+    if not candidatos:
+        rich.print("[yellow]No se encontraron candidatos[/yellow]")
+        return
+    ruta = Path(output) if output else Path(META) / "candidates.json"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(
+        json.dumps(
+            [asdict(candidato) for candidato in candidatos],
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    destino = output if output else f"{META}/candidates.json"
+    rich.print(
+        f"[green]✓ {len(candidatos)} candidatos detectados y guardados en "
+        f"{escape(destino)}[/green]"
+    )
 
 
 def _tabla_conteo(
