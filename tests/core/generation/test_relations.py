@@ -14,7 +14,7 @@ from core.generation.relations import (
     prompt_relaciones,
 )
 from core.ingestion.assembler import ensamblar_documento
-from core.query import añadir_relacion
+from core.query import ParCandidato, añadir_relacion
 from schemas.documento import DocumentoMetadata
 from schemas.relacion import TIPOS_RELACION
 
@@ -29,6 +29,18 @@ class FakeLLM:
     def generar(self, prompt: str) -> str:
         self.prompts.append(prompt)
         return self.respuesta
+
+
+class SecuenciaLLM:
+    """Returns a different answer per call."""
+
+    def __init__(self, respuestas: list[str]):
+        self.respuestas = list(respuestas)
+        self.prompts: list[str] = []
+
+    def generar(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.respuestas[len(self.prompts) - 1]
 
 
 def _escribir_doc(
@@ -349,3 +361,161 @@ def test_prompt_lista_ids_tipos_ejemplo_y_prohibiciones():
     assert "devuelve []" in prompt
     for clave in ("origen", "destino", "tipo", "justificacion", "confianza"):
         assert clave in prompt
+
+
+def _par(tipo: str = "apoya", confianza: float = 0.9) -> str:
+    return json.dumps(
+        {"tipo": tipo, "justificacion": "Porque sí.", "confianza": confianza}
+    )
+
+
+def test_analizar_relaciones_con_candidatos_hace_una_llamada_por_par(proyecto: Path):
+    _tres_docs(proyecto)
+    candidatos = [
+        ParCandidato("alfa", "beta", {"autor_compartido": ["Ana"]}),
+        ParCandidato("beta", "gamma", {"conceptos_compartidos": ["estado"]}),
+    ]
+    llm = SecuenciaLLM([_par(), _par("refuta")])
+
+    propuestas = analizar_relaciones(proyecto, llm, candidatos=candidatos)
+
+    assert len(llm.prompts) == 2
+    assert [(p.origen, p.destino, p.tipo) for p in propuestas] == [
+        ("alfa", "beta", "apoya"),
+        ("beta", "gamma", "refuta"),
+    ]
+
+
+def test_prompt_candidato_incluye_documentos_y_senales(proyecto: Path):
+    _tres_docs(proyecto)
+    candidato = ParCandidato(
+        "alfa",
+        "beta",
+        {
+            "autor_compartido": ["Ludwig von Mises"],
+            "cita_directa": "alfa cita a beta",
+        },
+    )
+    llm = FakeLLM(_par())
+
+    analizar_relaciones(proyecto, llm, candidatos=[candidato])
+
+    prompt = llm.prompts[0]
+    assert "Documento A (alfa):" in prompt
+    assert "Documento B (beta):" in prompt
+    assert "autor_compartido: Ludwig von Mises" in prompt
+    assert "cita_directa: alfa cita a beta" in prompt
+    assert "No inventes tipos" in prompt
+    assert "Tipo: [" in prompt
+
+
+def test_candidato_respuesta_sin_ids_usa_el_par(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(json.dumps({"tipo": "apoya", "justificacion": "X.", "confianza": 0.8}))
+
+    propuestas = analizar_relaciones(
+        proyecto, llm, candidatos=[ParCandidato("alfa", "beta", {"tags_compartidos": ["t"]})]
+    )
+
+    assert len(propuestas) == 1
+    assert propuestas[0].origen == "alfa"
+    assert propuestas[0].destino == "beta"
+
+
+def test_candidato_respuesta_vacia_no_detiene(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = SecuenciaLLM(["[]", _par()])
+
+    propuestas = analizar_relaciones(
+        proyecto,
+        llm,
+        candidatos=[
+            ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]}),
+            ParCandidato("beta", "gamma", {"tags_compartidos": ["x"]}),
+        ],
+    )
+
+    assert [(p.origen, p.destino) for p in propuestas] == [("beta", "gamma")]
+
+
+def test_candidato_id_desconocido_falla_antes_del_llm(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    llm = FakeLLM(_par())
+
+    with pytest.raises(ValueError, match="fantasma"):
+        analizar_relaciones(
+            proyecto,
+            llm,
+            candidatos=[ParCandidato("alfa", "fantasma", {"tags_compartidos": ["x"]})],
+        )
+
+    assert llm.prompts == []
+
+
+def test_candidato_progreso_reporta_cada_par(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = SecuenciaLLM([_par(), _par()])
+    pasos: list[tuple[int, int]] = []
+
+    analizar_relaciones(
+        proyecto,
+        llm,
+        candidatos=[
+            ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]}),
+            ParCandidato("beta", "gamma", {"tags_compartidos": ["x"]}),
+        ],
+        progreso=lambda i, n: pasos.append((i, n)),
+    )
+
+    assert pasos == [(1, 2), (2, 2)]
+
+
+def test_candidatos_vacios_no_llama_al_llm(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(_par())
+
+    assert analizar_relaciones(proyecto, llm, candidatos=[]) == []
+    assert llm.prompts == []
+
+
+def test_candidato_respeta_umbral(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM(_par(confianza=0.4))
+
+    propuestas = analizar_relaciones(
+        proyecto,
+        llm,
+        min_confianza=0.7,
+        candidatos=[ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]})],
+    )
+
+    assert propuestas == []
+
+
+def test_candidato_respuesta_irrecuperable_lanza_valueerror(proyecto: Path):
+    _tres_docs(proyecto)
+    llm = FakeLLM("esto no es JSON")
+
+    with pytest.raises(ValueError):
+        analizar_relaciones(
+            proyecto,
+            llm,
+            candidatos=[ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]})],
+        )
+
+
+def test_candidato_descarta_tipo_invalido_y_relacion_existente(proyecto: Path):
+    _tres_docs(proyecto)
+    añadir_relacion(proyecto, "beta", "gamma", "cita")
+    llm = SecuenciaLLM([_par("relacionado_con"), _par("cita")])
+
+    propuestas = analizar_relaciones(
+        proyecto,
+        llm,
+        candidatos=[
+            ParCandidato("alfa", "beta", {"tags_compartidos": ["x"]}),
+            ParCandidato("beta", "gamma", {"tags_compartidos": ["x"]}),
+        ],
+    )
+
+    assert propuestas == []

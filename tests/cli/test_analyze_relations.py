@@ -230,3 +230,141 @@ def test_analyze_relations_no_modifica_documentos(runner, proyecto, monkeypatch)
     assert resultado.exit_code == 0, resultado.output
     assert ruta_alfa.read_bytes() == antes_alfa
     assert ruta_beta.read_bytes() == antes_beta
+
+
+def _escribir_candidatos(proyecto: Path, ruta: str = "_meta/candidates.json"):
+    destino = proyecto / ruta
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    datos = [
+        {
+            "origen": "alfa",
+            "destino": "beta",
+            "señales": {"autor_compartido": ["Ana"], "conceptos_compartidos": ["estado"]},
+        }
+    ]
+    destino.write_text(json.dumps(datos), encoding="utf-8")
+
+
+def test_analyze_relations_candidates_lee_archivo_y_muestra_progreso(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _dos_docs(proyecto)
+    _escribir_candidatos(proyecto)
+    llm = FakeLLM(json.dumps({"tipo": "apoya", "justificacion": "X.", "confianza": 0.9}))
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Analizando candidato 1/1" in resultado.output
+    assert len(llm.prompts) == 1
+    assert "Documento A (alfa)" in llm.prompts[0]
+    assert "autor_compartido: Ana" in llm.prompts[0]
+
+
+def test_analyze_relations_candidates_file_implica_modo_candidato(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _dos_docs(proyecto)
+    _escribir_candidatos(proyecto, "otro.json")
+    llm = FakeLLM(json.dumps({"tipo": "apoya", "justificacion": "X.", "confianza": 0.9}))
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates-file", "otro.json"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Analizando candidato 1/1" in resultado.output
+
+
+def test_analyze_relations_candidates_archivo_faltante_falla(runner, proyecto, monkeypatch):
+    _init(runner)
+    _dos_docs(proyecto)
+    _parchear_llm(monkeypatch, FakeLLM("[]"))
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates"])
+
+    assert resultado.exit_code == 2
+    assert "oc detect-candidates" in resultado.output
+    assert "candidates.json" in resultado.output
+
+
+def test_analyze_relations_candidates_archivo_invalido_falla(runner, proyecto, monkeypatch):
+    _init(runner)
+    _dos_docs(proyecto)
+    (proyecto / "_meta" / "candidates.json").write_text("{no json", encoding="utf-8")
+    _parchear_llm(monkeypatch, FakeLLM("[]"))
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates"])
+
+    assert resultado.exit_code == 2
+    assert "Error:" in resultado.output
+
+
+def test_analyze_relations_candidates_vacio_no_llama_llm(runner, proyecto, monkeypatch):
+    _init(runner)
+    _dos_docs(proyecto)
+    (proyecto / "_meta" / "candidates.json").write_text("[]", encoding="utf-8")
+    llm = FakeLLM("[]")
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "No se encontraron relaciones con confianza >= 0.7" in resultado.output
+    assert llm.prompts == []
+
+
+def test_analyze_relations_candidates_con_output_escribe_json(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _dos_docs(proyecto)
+    _escribir_candidatos(proyecto)
+    llm = FakeLLM(json.dumps({"tipo": "apoya", "justificacion": "X.", "confianza": 0.9}))
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(
+        app, ["analyze-relations", "--candidates", "--output", "propuestas.json"]
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    datos = json.loads((proyecto / "propuestas.json").read_text(encoding="utf-8"))
+    assert len(datos) == 1
+    assert datos[0]["origen"] == "alfa"
+    assert datos[0]["destino"] == "beta"
+
+
+def test_analyze_relations_candidates_muestra_progreso_multiple(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _dos_docs(proyecto)
+    destino = proyecto / "_meta" / "candidates.json"
+    destino.write_text(
+        json.dumps(
+            [
+                {"origen": "alfa", "destino": "beta", "señales": {"tags_compartidos": ["x"]}},
+                {"origen": "alfa", "destino": "beta", "señales": {"conceptos_compartidos": ["y"]}},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    class Seq(FakeLLM):
+        def __init__(self):
+            self.prompts = []
+            self.n = 0
+        def generar(self, prompt):
+            self.prompts.append(prompt)
+            self.n += 1
+            return json.dumps({"tipo": "apoya", "justificacion": "X.", "confianza": 0.9})
+    llm = Seq()
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(app, ["analyze-relations", "--candidates"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Analizando candidato 1/2" in resultado.output
+    assert "Analizando candidato 2/2" in resultado.output
+    assert len(llm.prompts) == 2

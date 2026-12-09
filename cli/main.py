@@ -73,6 +73,7 @@ from core.query import (
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
+    ParCandidato,
     detectar_candidatos,
     estadisticas,
     listar_obras_por_autor,
@@ -1388,6 +1389,38 @@ def _avisar_sin_relaciones(umbral: float) -> None:
     )
 
 
+def _leer_candidatos(ruta: Path) -> list[ParCandidato]:
+    """Parse the candidates JSON written by ``oc detect-candidates``."""
+    if not ruta.exists():
+        raise FileNotFoundError(
+            f"No existe '{ruta}'. Ejecuta 'oc detect-candidates' primero."
+        )
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Archivo de candidatos inválido: {exc}") from exc
+    if not isinstance(datos, list):
+        raise ValueError("Archivo de candidatos inválido: se esperaba una lista.")
+    candidatos: list[ParCandidato] = []
+    for elemento in datos:
+        if not isinstance(elemento, dict):
+            raise ValueError("Archivo de candidatos inválido: cada par debe ser un objeto.")
+        try:
+            origen = elemento["origen"]
+            destino = elemento["destino"]
+            señales = elemento["señales"]
+        except KeyError as exc:
+            raise ValueError(
+                f"Archivo de candidatos inválido: falta la clave {exc.args[0]}."
+            ) from exc
+        if not all(isinstance(x, str) and x for x in (origen, destino)) or not isinstance(señales, dict):
+            raise ValueError(
+                "Archivo de candidatos inválido: origen/destino deben ser textos y señales un objeto."
+            )
+        candidatos.append(ParCandidato(origen=origen, destino=destino, señales=señales))
+    return candidatos
+
+
 @app.command("analyze-relations")
 @_manejar_errores
 def analyze_relations(
@@ -1397,13 +1430,34 @@ def analyze_relations(
     output: Optional[str] = typer.Option(
         None, "--output", help="Guardar las propuestas en un archivo JSON"
     ),
+    candidates: bool = typer.Option(
+        False, "--candidates", help="Analizar solo los pares de _meta/candidates.json"
+    ),
+    candidates_file: Optional[str] = typer.Option(
+        None,
+        "--candidates-file",
+        help="Ruta personalizada del archivo de candidatos (implica --candidates)",
+    ),
 ) -> None:
     """Propone relaciones tipadas entre documentos usando el LLM."""
     config = load_config()
     llm = crear_llm(config)
 
+    candidatos = None
+    progreso = None
+    if candidates or candidates_file:
+        ruta = Path(candidates_file) if candidates_file else Path(META) / "candidates.json"
+        candidatos = _leer_candidatos(ruta)
+        progreso = (
+            lambda indice, total: rich.print(
+                f"[cyan]Analizando candidato {indice}/{total}...[/cyan]"
+            )
+        )
+
     try:
-        propuestas = analizar_relaciones(Path.cwd(), llm, min_confianza)
+        propuestas = analizar_relaciones(
+            Path.cwd(), llm, min_confianza, candidatos=candidatos, progreso=progreso
+        )
     except (OSError, ValueError):
         raise
     except Exception as exc:  # fallo del proveedor LLM

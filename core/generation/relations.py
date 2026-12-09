@@ -1,16 +1,18 @@
 """LLM-assisted proposal of typed relations between documents.
 
 Spec: openspec/changes/add-analyze-relations/specs/core-generation/spec.md
+Spec: openspec/changes/2026-12-09-add-analyze-relations-candidates/specs/core-generation/spec.md
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from core.generation.quotes import _extraer_items
 from core.ingestion.llm_provider import LLMProvider
-from core.query import leer_documento, leer_relaciones, listar_documentos
+from core.query import ParCandidato, leer_documento, leer_relaciones, listar_documentos
 from schemas.relacion import TIPOS_RELACION
 
 PALABRAS_RESUMEN = 500
@@ -54,13 +56,47 @@ def prompt_relaciones(documentos: list[tuple[str, str]]) -> str:
     )
 
 
+def _señales_en_texto(señales: dict[str, object]) -> str:
+    lineas: list[str] = []
+    for clave, valor in señales.items():
+        if isinstance(valor, list):
+            lineas.append(f"{clave}: {', '.join(str(v) for v in valor)}")
+        else:
+            lineas.append(f"{clave}: {valor}")
+    return "\n".join(lineas)
+
+
+def prompt_candidato(candidato: ParCandidato, resumenes: dict[str, str]) -> str:
+    """Build the Spanish prompt asking for one relation for a candidate pair."""
+    tipos = ", ".join(TIPOS_RELACION)
+    return (
+        "Dados estos dos documentos:\n\n"
+        f"Documento A ({candidato.origen}):\n{resumenes[candidato.origen]}\n\n"
+        f"Documento B ({candidato.destino}):\n{resumenes[candidato.destino]}\n\n"
+        "Señales detectadas:\n"
+        f"{_señales_en_texto(candidato.señales)}\n\n"
+        "¿Qué tipo de relación hay entre A y B?\n"
+        f"Tipo: [{tipos}]\n"
+        "Justificación: [1-2 frases]\n"
+        "Confianza: [0.0 a 1.0]\n\n"
+        "Devuelve JSON: {\"tipo\": \"...\", \"justificacion\": \"...\", \"confianza\": 0.85}\n"
+        "- tipo DEBE ser exactamente una de las 7 palabras listadas. No inventes tipos.\n"
+        "- Si no hay relación clara, devuelve {\"tipo\": \"\", \"justificacion\": \"\", \"confianza\": 0.0}."
+    )
+
+
 def analizar_relaciones(
-    base: Path, llm: LLMProvider, min_confianza: float = 0.7
+    base: Path,
+    llm: LLMProvider,
+    min_confianza: float = 0.7,
+    candidatos: list[ParCandidato] | None = None,
+    progreso: Callable[[int, int], None] | None = None,
 ) -> list[RelacionPropuesta]:
     """Ask the LLM for relations and return only the valid, non-duplicate ones.
 
     Raises ``FileNotFoundError`` for a missing project, ``ValueError`` for an
-    out-of-range threshold or an answer without recoverable JSON.
+    out-of-range threshold, unknown candidate ids, or an answer without
+    recoverable JSON.
     """
     if not 0.0 <= min_confianza <= 1.0:
         raise ValueError(
@@ -68,44 +104,74 @@ def analizar_relaciones(
             "Debe estar entre 0.0 y 1.0."
         )
     resumenes = listar_documentos(base)
-    if not resumenes:
-        return []
     ids = {resumen.id for resumen in resumenes}
-    documentos = [
-        (resumen.id, _resumen_para_prompt(base, resumen.id)) for resumen in resumenes
-    ]
 
-    respuesta = llm.generar(prompt_relaciones(documentos))
-    print(f"DEBUG LLM RAW OUTPUT:\n{respuesta}\n---END DEBUG---")
+    if candidatos is not None:
+        if not candidatos:
+            return []
+        desconocidos = sorted(
+            {
+                doc_id
+                for candidato in candidatos
+                for doc_id in (candidato.origen, candidato.destino)
+                if doc_id not in ids
+            }
+        )
+        if desconocidos:
+            raise ValueError(
+                "Candidatos con documentos inexistentes: "
+                + ", ".join(desconocidos)
+            )
+        respuestas: list[tuple[str, str, str]] = []
+        for indice, candidato in enumerate(candidatos, start=1):
+            if progreso is not None:
+                progreso(indice, len(candidatos))
+            prompt = prompt_candidato(
+                candidato,
+                {
+                    candidato.origen: _resumen_para_prompt(base, candidato.origen),
+                    candidato.destino: _resumen_para_prompt(base, candidato.destino),
+                },
+            )
+            respuestas.append((candidato.origen, candidato.destino, llm.generar(prompt)))
+    else:
+        if not resumenes:
+            return []
+        documentos = [
+            (resumen.id, _resumen_para_prompt(base, resumen.id)) for resumen in resumenes
+        ]
+        respuestas = [("", "", llm.generar(prompt_relaciones(documentos)))]
+
     existentes: dict[str, set[tuple[str, str]]] = {}
     propuestas: list[RelacionPropuesta] = []
     vistos: set[tuple[str, str, str]] = set()
-    for elemento in _extraer_items(respuesta):
-        propuesta = _construir(elemento)
-        if propuesta is None:
-            continue
-        if not 0.0 <= propuesta.confianza <= 1.0:
-            continue
-        if propuesta.confianza < min_confianza:
-            continue
-        if propuesta.tipo not in TIPOS_RELACION:
-            continue
-        if propuesta.origen not in ids or propuesta.destino not in ids:
-            continue
-        if propuesta.origen == propuesta.destino:
-            continue
-        clave = (propuesta.origen, propuesta.destino, propuesta.tipo)
-        if clave in vistos:
-            continue
-        if propuesta.origen not in existentes:
-            existentes[propuesta.origen] = {
-                (relacion.destino, relacion.tipo)
-                for relacion in leer_relaciones(base, propuesta.origen)
-            }
-        if (propuesta.destino, propuesta.tipo) in existentes[propuesta.origen]:
-            continue
-        vistos.add(clave)
-        propuestas.append(propuesta)
+    for origen_cand, destino_cand, respuesta in respuestas:
+        for elemento in _extraer_items(respuesta):
+            propuesta = _construir(elemento, origen_cand, destino_cand)
+            if propuesta is None:
+                continue
+            if not 0.0 <= propuesta.confianza <= 1.0:
+                continue
+            if propuesta.confianza < min_confianza:
+                continue
+            if propuesta.tipo not in TIPOS_RELACION:
+                continue
+            if propuesta.origen not in ids or propuesta.destino not in ids:
+                continue
+            if propuesta.origen == propuesta.destino:
+                continue
+            clave = (propuesta.origen, propuesta.destino, propuesta.tipo)
+            if clave in vistos:
+                continue
+            if propuesta.origen not in existentes:
+                existentes[propuesta.origen] = {
+                    (relacion.destino, relacion.tipo)
+                    for relacion in leer_relaciones(base, propuesta.origen)
+                }
+            if (propuesta.destino, propuesta.tipo) in existentes[propuesta.origen]:
+                continue
+            vistos.add(clave)
+            propuestas.append(propuesta)
 
     return sorted(propuestas, key=lambda p: (p.origen, p.destino, p.tipo))
 
@@ -117,12 +183,15 @@ def _resumen_para_prompt(base: Path, doc_id: str) -> str:
     return " ".join(cuerpo.split()[:PALABRAS_RESUMEN])
 
 
-def _construir(elemento: object) -> RelacionPropuesta | None:
+def _construir(
+    elemento: object, origen_cand: str = "", destino_cand: str = ""
+) -> RelacionPropuesta | None:
     if not isinstance(elemento, dict):
         return None
     try:
-        origen = elemento["origen"]
-        destino = elemento["destino"]
+        # In candidate mode the pair comes from the candidate, not the answer.
+        origen = origen_cand or elemento["origen"]
+        destino = destino_cand or elemento["destino"]
         tipo = elemento["tipo"]
         justificacion = elemento["justificacion"]
         confianza = float(elemento["confianza"])
