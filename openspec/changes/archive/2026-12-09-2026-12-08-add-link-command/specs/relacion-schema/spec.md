@@ -1,6 +1,6 @@
 ## MODIFIED Requirements
 
-### Requirement: Relacion MUST reject unknown fields
+### Requirement: RelacionMetadata MUST reject unknown fields
 The model MUST be configured with `extra="forbid"` so any undeclared field causes a
 validation error.
 
@@ -8,7 +8,7 @@ validation error.
 - **WHEN** a Relacion is built with an undeclared field (e.g. `peso`)
 - **THEN** validation fails with an "Extra inputs are not permitted" error
 
-### Requirement: destino MUST be required and non-empty, nota and justificacion optional
+### Requirement: destino and tipo MUST be required and justificacion optional
 The destination document ID (`destino`) MUST be provided and MUST NOT be empty or
 whitespace-only. `nota` and `justificacion` MUST be optional and default to `None`.
 
@@ -23,6 +23,8 @@ whitespace-only. `nota` and `justificacion` MUST be optional and default to `Non
 #### Scenario: Empty destino is rejected
 - **WHEN** Relacion is built with `destino=""`
 - **THEN** validation fails
+
+## ADDED Requirements
 
 ### Requirement: tipo MUST be one of the canonical relation types
 `tipo` MUST accept only `refuta`, `apoya`, `amplia`, `cita`, `contrasta`, `influye`

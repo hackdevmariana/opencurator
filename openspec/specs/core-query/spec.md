@@ -23,6 +23,21 @@ a `Nota` whose `fecha` is the current UTC time in ISO-8601 form, rewrite only
 that file with the Markdown body preserved unchanged, MUST raise
 `FileNotFoundError` when no document matches and MUST raise `ValueError` when
 `contenido` is empty or whitespace-only (without modifying the file).
+`añadir_relacion(base, origen, destino, tipo, nota=None)` MUST resolve BOTH
+documents by exact id or file stem and MUST return `bool`: `True` when the link
+was created, `False` when an identical relation (same resolved `destino` id and
+same `tipo`) already exists on `origen`, in which case the file MUST NOT be
+modified. It MUST validate in this order, before any write: `tipo` outside
+`TIPOS_RELACION` → `ValueError` listing the canonical types; unknown `destino` →
+`FileNotFoundError`; unknown `origen` → `FileNotFoundError`; both resolving to
+the same document → `ValueError`; duplicate → return `False`. On success it MUST
+append a `Relacion` with the resolved destination id, the given `tipo` and
+`nota`, plus `origen="manual"` and `estado="verificado"`, and MUST rewrite only
+that file's frontmatter with `to_frontmatter()` and the Markdown body preserved
+unchanged (the same round-trip as `añadir_nota`). `leer_relaciones(base,
+id_o_nombre)` MUST resolve like `leer_metadatos`, MUST return the document's
+`Relacion` records in stored order and MUST return an empty list when the
+document has no `relaciones` field.
 `ObraResumen` MUST be a frozen dataclass with fields `id`, `titulo`,
 `autor_original: str | None` (None when the document has no `autor`) and
 `ruta: Path`. `listar_obras_por_autor(base)` MUST return a mapping from
@@ -56,7 +71,10 @@ from `listar_documentos`, `leer_metadatos` and `leer_glosario` containing: the
 total number of valid documents with breakdowns by directory (`por_directorio`
 with the keys `00_inbox` and `10_docs` always present, 0 when empty), by
 `estado_revision` and by `tipo` (observed values only); the total number of
-notes across all valid documents (`notas_totales`); the top 5 authors by
+notes across all valid documents (`notas_totales`); the total number of
+relations across all valid documents (`relaciones_totales`) and the number of
+relations per type (`relaciones_por_tipo`, a dict built count descending then
+type ascending); the top 5 authors by
 number of documents in which they appear; the top 10 concepts with the number
 of documents that contain them; the top 10 tags with the number of documents
 that contain them; a `GlosarioEstadisticas` with the total number of terms and
@@ -162,6 +180,30 @@ tags). Documents with invalid frontmatter MUST be skipped as
 #### Scenario: estadisticas counts notes
 - **WHEN** two valid documents hold one and two notes respectively
 - **THEN** `estadisticas(base).notas_totales` is 3
+
+#### Scenario: añadir_relacion appends a typed link and preserves the body
+- **WHEN** `añadir_relacion(base, "mi-doc", "otro-doc", "apoya", "coincide en el cap. 3")` runs on a document with a Markdown body
+- **THEN** the origin frontmatter gains exactly one relation with destino `otro-doc`, tipo `apoya`, nota `coincide en el cap. 3`, origen `manual` and estado `verificado`, and the body text is unchanged
+
+#### Scenario: añadir_relacion fails clearly without writing
+- **WHEN** it is called with an unknown destination, with the same document as both ends, or with a `tipo` outside the canonical set
+- **THEN** it raises `FileNotFoundError`, `ValueError` (self-link) or `ValueError` listing the canonical types respectively, and no file is modified
+
+#### Scenario: añadir_relacion does not duplicate an identical link
+- **WHEN** the origin already holds a relation with the same destino id and tipo
+- **THEN** it returns `False`, no second entry is appended and the file is unchanged
+
+#### Scenario: leer_relaciones returns stored relations in order
+- **WHEN** a document's frontmatter holds two relations
+- **THEN** `leer_relaciones` returns both `Relacion` records in stored order
+
+#### Scenario: leer_relaciones returns an empty list without relations
+- **WHEN** a document has no `relaciones` field
+- **THEN** `leer_relaciones(base, id)` returns `[]`
+
+#### Scenario: estadisticas counts relations by type
+- **WHEN** two documents hold one `apoya` and two `refuta` relations in total
+- **THEN** `estadisticas(base).relaciones_totales` is 3 and `relaciones_por_tipo` is `{"refuta": 2, "apoya": 1}` (count descending, type ascending)
 
 #### Scenario: estadisticas groups author name variants
 - **WHEN** two documents list the author `Murray N. Rothbard` and one lists
