@@ -23,18 +23,23 @@ a `Nota` whose `fecha` is the current UTC time in ISO-8601 form, rewrite only
 that file with the Markdown body preserved unchanged, MUST raise
 `FileNotFoundError` when no document matches and MUST raise `ValueError` when
 `contenido` is empty or whitespace-only (without modifying the file).
-`añadir_relacion(base, origen, destino, tipo, nota=None)` MUST resolve BOTH
+`añadir_relacion(base, origen, destino, tipo, nota=None,
+origen_relacion="manual", estado_relacion="verificado")` MUST resolve BOTH
 documents by exact id or file stem and MUST return `bool`: `True` when the link
 was created, `False` when an identical relation (same resolved `destino` id and
 same `tipo`) already exists on `origen`, in which case the file MUST NOT be
-modified. It MUST validate in this order, before any write: `tipo` outside
-`TIPOS_RELACION` → `ValueError` listing the canonical types; unknown `destino` →
-`FileNotFoundError`; unknown `origen` → `FileNotFoundError`; both resolving to
-the same document → `ValueError`; duplicate → return `False`. On success it MUST
-append a `Relacion` with the resolved destination id, the given `tipo` and
-`nota`, plus `origen="manual"` and `estado="verificado"`, and MUST rewrite only
-that file's frontmatter with `to_frontmatter()` and the Markdown body preserved
-unchanged (the same round-trip as `añadir_nota`). `leer_relaciones(base,
+modified. It MUST validate in this order, before any write: `origen_relacion`
+outside `("manual", "ia", "importado")` or `estado_relacion` outside
+`("propuesto", "verificado", "descartado")` → `ValueError` listing the allowed
+values; `tipo` outside `TIPOS_RELACION` → `ValueError` listing the canonical
+types; unknown `destino` → `FileNotFoundError`; unknown `origen` →
+`FileNotFoundError`; both resolving to the same document → `ValueError`;
+duplicate → return `False` — the relative order of those pre-existing checks
+MUST NOT change. On success it MUST append a `Relacion` with the resolved
+destination id, the given `tipo`, `nota`, `origen=origen_relacion` and
+`estado=estado_relacion`, and MUST rewrite only that file's frontmatter with
+`to_frontmatter()` and the Markdown body preserved unchanged (the same
+round-trip as `añadir_nota`). `leer_relaciones(base,
 id_o_nombre)` MUST resolve like `leer_metadatos`, MUST return the document's
 `Relacion` records in stored order and MUST return an empty list when the
 document has no `relaciones` field.
@@ -240,6 +245,14 @@ tags). Documents with invalid frontmatter MUST be skipped as
 - **WHEN** two entries share the same count
 - **THEN** they are ordered by value ascending, so repeated runs return the
   same sequence
+
+#### Scenario: añadir_relacion persists configurable traceability
+- **WHEN** `añadir_relacion(base, "origen", "destino", "apoya", "del LLM", origen_relacion="ia", estado_relacion="propuesto")` runs on a valid project
+- **THEN** the stored relation carries origen `ia`, estado `propuesto` and nota `del LLM`, and the Markdown body is unchanged
+
+#### Scenario: añadir_relacion rejects invalid traceability without writing
+- **WHEN** it is called with `origen_relacion="bot"` or with `estado_relacion="pendiente"`
+- **THEN** a `ValueError` listing the allowed values for that field is raised and no file is modified
 
 ### Requirement: candidate detection MUST find document pairs with metadata signals
 `core.query` MUST expose the frozen dataclass `ParCandidato` with fields
