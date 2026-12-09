@@ -6,6 +6,7 @@ Spec: openspec/changes/add-review-works/specs/cli-layer/spec.md
 Spec: openspec/changes/add-split-from-index/specs/cli-layer/spec.md
 Spec: openspec/changes/add-link-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-analyze-relations/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-09-add-review-relations/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -77,6 +78,7 @@ from core.query import (
     detectar_candidatos,
     estadisticas,
     listar_obras_por_autor,
+    rutas_documentos,
 )
 from core.generation.profile import (
     buscar_menciones,
@@ -1507,6 +1509,144 @@ def analyze_relations(
             escape(propuesta.justificacion),
         )
     rich.print(tabla)
+
+
+OPCIONES_REVIEW_RELACIONES = {
+    "a": "Aceptar",
+    "p": "Guardar como propuesta",
+    "r": "Rechazar",
+    "s": "Salir",
+}
+
+
+def _leer_propuestas(ruta: Path) -> List[Dict[str, Any]]:
+    """Parse the proposals JSON written by ``oc analyze-relations --output``."""
+    if not ruta.exists():
+        raise FileNotFoundError(f"No existe el archivo de propuestas: {ruta}")
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Archivo de propuestas inválido: {exc}") from exc
+    if not isinstance(datos, list):
+        raise ValueError(
+            "Archivo de propuestas inválido: se esperaba una lista."
+        )
+    campos_texto = ("origen", "destino", "tipo", "justificacion")
+    for elemento in datos:
+        if not isinstance(elemento, dict):
+            raise ValueError(
+                "Archivo de propuestas inválido: cada propuesta debe ser un objeto."
+            )
+        faltan = [
+            campo
+            for campo in (*campos_texto, "confianza")
+            if campo not in elemento
+        ]
+        if faltan:
+            raise ValueError(
+                "Archivo de propuestas inválido: faltan las claves "
+                + ", ".join(faltan)
+                + "."
+            )
+        if not all(isinstance(elemento[campo], str) for campo in campos_texto):
+            raise ValueError(
+                "Archivo de propuestas inválido: origen, destino, tipo y "
+                "justificación deben ser textos."
+            )
+        confianza = elemento["confianza"]
+        if isinstance(confianza, bool) or not isinstance(
+            confianza, (int, float)
+        ):
+            raise ValueError(
+                "Archivo de propuestas inválido: confianza debe ser numérica."
+            )
+    return datos
+
+
+def _mostrar_propuesta(
+    propuesta: Dict[str, Any], indice: int, total: int
+) -> None:
+    contenido = Group(
+        f"[bold]{escape(propuesta['origen'])} → "
+        f"{escape(propuesta['destino'])}[/bold]",
+        f"Tipo: {escape(propuesta['tipo'])}",
+        f"Confianza: {propuesta['confianza']:.2f}",
+        f"Justificación: {escape(propuesta['justificacion'])}",
+    )
+    rich.print(
+        Panel(contenido, title=f"Propuesta {indice}/{total}", expand=False)
+    )
+
+
+@app.command("review-relations")
+@_manejar_errores
+def review_relations(
+    ruta: Path = typer.Argument(
+        Path("propuestas.json"),
+        help="Archivo JSON de propuestas generado por analyze-relations",
+    ),
+) -> None:
+    """Revisa propuestas de relaciones y las convierte en enlaces curados.
+
+    Sin LLM ni config.yaml: acepta, guarda como propuesta o rechaza cada
+    propuesta, registrando el origen "ia" y el estado que decida el curador.
+    """
+    base = Path.cwd()
+    rutas_documentos(base)  # valida el proyecto (oc init) antes de leer el JSON
+    propuestas = _leer_propuestas(ruta)
+    if not propuestas:
+        rich.print("[yellow]No hay propuestas que revisar[/yellow]")
+        return
+
+    total = len(propuestas)
+    aceptadas = 0
+    guardadas = 0
+    rechazadas = 0
+    existentes = 0
+    for indice, propuesta in enumerate(propuestas, start=1):
+        _mostrar_propuesta(propuesta, indice, total)
+        for clave, etiqueta in OPCIONES_REVIEW_RELACIONES.items():
+            rich.print(escape(f"[{clave}] {etiqueta}"))
+        eleccion = Prompt.ask(
+            "Opción",
+            choices=list(OPCIONES_REVIEW_RELACIONES),
+            show_choices=False,
+        )
+        if eleccion == "s":
+            break
+        if eleccion == "r":
+            rechazadas += 1
+            continue
+        estado = "verificado" if eleccion == "a" else "propuesto"
+        creada = añadir_relacion(
+            base,
+            propuesta["origen"],
+            propuesta["destino"],
+            propuesta["tipo"],
+            propuesta["justificacion"],
+            origen_relacion="ia",
+            estado_relacion=estado,
+        )
+        if not creada:
+            existentes += 1
+            rich.print(
+                "[yellow]La relación ya existe: "
+                f"{escape(propuesta['origen'])} → "
+                f"{escape(propuesta['destino'])} "
+                f"({escape(propuesta['tipo'])}).[/yellow]"
+            )
+        elif eleccion == "a":
+            aceptadas += 1
+        else:
+            guardadas += 1
+
+    rich.print(
+        "[green]✓ "
+        f"{aceptadas} aceptadas, "
+        f"{guardadas} guardadas como propuesta, "
+        f"{rechazadas} rechazadas, "
+        f"{existentes} ya existentes[/green]"
+    )
 
 
 @app.command("detect-candidates")

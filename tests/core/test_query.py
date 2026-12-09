@@ -681,6 +681,58 @@ def test_anadir_relacion_duplicada_no_escribe(proyecto: Path):
     assert len(leer_relaciones(proyecto, "origen")) == 1
 
 
+def test_anadir_relacion_persiste_trazabilidad_configurable(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+
+    assert añadir_relacion(
+        proyecto,
+        "origen",
+        "destino",
+        "apoya",
+        "del LLM",
+        origen_relacion="ia",
+        estado_relacion="propuesto",
+    )
+
+    relacion = leer_relaciones(proyecto, "origen")[0]
+    assert relacion.origen == "ia"
+    assert relacion.estado == "propuesto"
+    assert relacion.nota == "del LLM"
+
+
+def test_anadir_relacion_origen_invalido_no_escribe(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="manual, ia, importado"):
+        añadir_relacion(
+            proyecto, "origen", "destino", "apoya", origen_relacion="bot"
+        )
+
+    assert ruta.read_text(encoding="utf-8") == antes
+    assert leer_relaciones(proyecto, "origen") == []
+
+
+def test_anadir_relacion_estado_invalido_no_escribe(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="propuesto, verificado, descartado"):
+        añadir_relacion(
+            proyecto,
+            "origen",
+            "destino",
+            "apoya",
+            estado_relacion="pendiente",
+        )
+
+    assert ruta.read_text(encoding="utf-8") == antes
+    assert leer_relaciones(proyecto, "origen") == []
+
+
 def test_leer_relaciones_devuelve_orden_y_lista_vacia(proyecto: Path):
     _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
     _escribir_doc(proyecto / "10_docs", "Alfa", doc_id="alfa")

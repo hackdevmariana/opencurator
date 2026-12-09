@@ -6,6 +6,7 @@ Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 Spec: openspec/changes/add-review-works/specs/core-query/spec.md
 Spec: openspec/changes/add-link-command/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
+Spec: openspec/changes/2026-12-09-add-review-relations/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -19,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, List, Optional
+from typing import Any, Iterable, List, Optional, get_args
 
 from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
@@ -31,6 +32,22 @@ DOCS = "10_docs"
 META = "_meta"
 CAMPOS_BUSQUEDA = {"texto", "tags", "conceptos", "autor"}
 AUTOR_DESCONOCIDO = "desconocido"
+
+
+def _valores_literal(campo: str) -> tuple[str, ...]:
+    """Allowed values of an ``Optional[Literal[...]]`` field of ``Relacion``.
+
+    Derived from the schema so the validation can never drift from it.
+    """
+    for tipo in get_args(Relacion.model_fields[campo].annotation):
+        valores = get_args(tipo)
+        if valores:
+            return tuple(valores)
+    return ()
+
+
+ORIGENES_RELACION = _valores_literal("origen")
+ESTADOS_RELACION = _valores_literal("estado")
 
 
 @dataclass(frozen=True)
@@ -286,13 +303,26 @@ def añadir_relacion(
     destino: str,
     tipo: str,
     nota: Optional[str] = None,
+    origen_relacion: str = "manual",
+    estado_relacion: str = "verificado",
 ) -> bool:
     """Append a typed link to ``origen``; ``False`` when it already exists.
 
     The destination is stored as its resolved id and the new relation carries
-    ``origen="manual"`` and ``estado="verificado"``. Only the origin's
-    frontmatter is rewritten; its Markdown body is preserved.
+    the given ``origen_relacion``/``estado_relacion`` traceability (defaulting
+    to ``manual``/``verificado``). Only the origin's frontmatter is rewritten;
+    its Markdown body is preserved.
     """
+    if origen_relacion not in ORIGENES_RELACION:
+        raise ValueError(
+            f"Origen de relación inválido: '{origen_relacion}'. "
+            f"Usa: {', '.join(ORIGENES_RELACION)}."
+        )
+    if estado_relacion not in ESTADOS_RELACION:
+        raise ValueError(
+            f"Estado de relación inválido: '{estado_relacion}'. "
+            f"Usa: {', '.join(ESTADOS_RELACION)}."
+        )
     if tipo not in TIPOS_RELACION:
         raise ValueError(
             f"Tipo de relación inválido: '{tipo}'. "
@@ -312,8 +342,8 @@ def añadir_relacion(
             destino=doc_destino.id,
             tipo=tipo,
             nota=nota,
-            origen="manual",
-            estado="verificado",
+            origen=origen_relacion,
+            estado=estado_relacion,
         )
     )
     texto = doc_origen.to_frontmatter()
