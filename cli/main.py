@@ -7,6 +7,7 @@ Spec: openspec/changes/add-split-from-index/specs/cli-layer/spec.md
 Spec: openspec/changes/add-link-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-analyze-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-review-relations/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-09-add-export-obsidian/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -93,6 +94,7 @@ from core.generation.quotes import (
     renderizar_citas,
 )
 from core.generation.relations import analizar_relaciones
+from core.export.obsidian import exportar_obsidian
 from schemas.documento import DocumentoMetadata, slugificar
 
 from .config import (
@@ -379,6 +381,37 @@ def ingest_url(
 
 generate_app = typer.Typer(help="Generar artefactos curados en _meta/")
 app.add_typer(generate_app, name="generate")
+
+
+export_app = typer.Typer(help="Exportar el vault a otros formatos.")
+app.add_typer(export_app, name="export")
+
+
+@export_app.command("obsidian")
+@_manejar_errores
+def export_obsidian(
+    output: Optional[Path] = typer.Option(
+        None,
+        "--output",
+        help="Carpeta de salida (por defecto '_export/obsidian').",
+    ),
+    clean: bool = typer.Option(
+        False,
+        "--clean",
+        help="Elimina los '*.md' existentes en la salida antes de exportar.",
+    ),
+) -> None:
+    """Exporta una copia navegable del vault para Obsidian."""
+    salida = output if output is not None else Path("_export") / "obsidian"
+    exportados, omitidos = exportar_obsidian(Path.cwd(), salida, clean=clean)
+    if exportados == 0:
+        rich.print("[yellow]No hay documentos válidos que exportar[/yellow]")
+        return
+    rich.print(f"[green]✓ {exportados} documentos exportados a {salida}[/green]")
+    if omitidos > 0:
+        rich.print(
+            f"[yellow]Aviso: {omitidos} documentos con frontmatter inválido omitidos[/yellow]"
+        )
 
 
 def _documentos_del_proyecto() -> List[Path]:
