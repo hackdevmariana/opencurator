@@ -99,6 +99,35 @@ tags). Documents with invalid frontmatter MUST be skipped as
 `listar_documentos` does, and a missing project MUST still raise
 `FileNotFoundError`.
 
+`referencias_entrantes(base, id_o_nombre)` MUST resolve the document by exact
+id or file stem and MUST return `list[ReferenciaEntrante]`, where
+`ReferenciaEntrante` is a frozen dataclass with fields `documento_origen:
+str`, `tipo_referencia: Literal["relacion", "basado_en"]` and `indice: int`
+(the position inside the origin's `relaciones` or `basado_en` list). It MUST
+walk the valid documents (skipping files with invalid frontmatter as
+`listar_documentos` does) and MUST collect (a) every `relacion` whose
+`destino` equals the resolved id and (b) every `basado_en` whose
+`documento_id` equals the resolved id, ordered deterministically by
+`(documento_origen, tipo_referencia, indice)`; an unknown document MUST
+raise `FileNotFoundError` and a missing project MUST raise
+`FileNotFoundError` mentioning `oc init`. `eliminar_documento(base,
+id_o_nombre, cascade=False)` MUST resolve the document with the same errors
+and MUST return the frozen dataclass `ResumenBorrado` with fields
+`id_borrado: str`, `referencias_purgadas: int` and `documentos_afectados:
+int`. When `cascade` is `False` and `referencias_entrantes` is non-empty it
+MUST delete nothing and MUST raise a `ValueError` whose message states the
+number of references, the number of documents holding them and the
+`--cascade` hint. When it proceeds it MUST delete the document's file and,
+only when `cascade` is `True`, MUST purge the incoming references by
+rewriting the frontmatter of each affected document with the same
+`to_frontmatter()` round-trip as `añadir_nota` (the Markdown body preserved
+unchanged), deleting relation and dependency entries by descending index;
+documents whose `libro_original` equals the resolved id MUST NOT be
+rewritten — chapters stay intact and their `libro_original` is never
+scrubbed. The purge MUST complete before the file is unlinked so a failed
+write leaves the target document in place, and no other file under
+`00_inbox/` or `10_docs/` (nor any `_meta/` file) MUST be modified.
+
 #### Scenario: listar_documentos returns summaries and skips invalid files
 - **WHEN** the project has two valid documents and one file with invalid frontmatter
 - **THEN** `listar_documentos` returns two summaries ordered by id and does not raise
@@ -253,6 +282,30 @@ tags). Documents with invalid frontmatter MUST be skipped as
 #### Scenario: añadir_relacion rejects invalid traceability without writing
 - **WHEN** it is called with `origen_relacion="bot"` or with `estado_relacion="pendiente"`
 - **THEN** a `ValueError` listing the allowed values for that field is raised and no file is modified
+
+#### Scenario: incoming references are detected from relations and dependencies
+- **WHEN** `beta` stores `relaciones[1].destino == "alfa"` and `gamma` stores `basado_en[0].documento_id == "alfa"`
+- **THEN** `referencias_entrantes(base, "alfa")` returns `ReferenciaEntrante("beta", "relacion", 1)` and `ReferenciaEntrante("gamma", "basado_en", 0)` ordered by `(documento_origen, tipo_referencia, indice)`
+
+#### Scenario: removing an unreferenced document deletes only its file
+- **WHEN** `eliminar_documento(base, "alfa")` runs on a document nothing points to
+- **THEN** `alfa.md` is deleted, every other file is byte-identical and it returns `ResumenBorrado("alfa", 0, 0)`
+
+#### Scenario: cascade purges references and preserves the affected bodies
+- **WHEN** `eliminar_documento(base, "alfa", cascade=True)` runs while `beta` holds a relation and `gamma` a `basado_en` pointing to `alfa`
+- **THEN** `alfa.md` is deleted, both entries are gone from `beta` and `gamma`, their Markdown bodies are unchanged and it returns `ResumenBorrado("alfa", 2, 2)`
+
+#### Scenario: without cascade and with references nothing is written
+- **WHEN** `eliminar_documento(base, "alfa")` runs while another document points to `alfa`
+- **THEN** a `ValueError` states the number of references and the number of documents holding them plus the `--cascade` hint, and no file is deleted or modified
+
+#### Scenario: chapters of the deleted document stay intact
+- **WHEN** a document with `libro_original == "alfa"` also holds a relation to `alfa` and `eliminar_documento(base, "alfa", cascade=True)` runs
+- **THEN** `alfa.md` is deleted while the chapter file is still present and byte-identical (its relation and `libro_original` unchanged) and it returns `ResumenBorrado("alfa", 0, 0)`
+
+#### Scenario: an unknown document or a missing project fails
+- **WHEN** either function runs for an unknown id, or in a directory without `00_inbox/` and `10_docs/`
+- **THEN** each raises `FileNotFoundError` (the second mentioning `oc init`) and no file is modified
 
 ### Requirement: candidate detection MUST find document pairs with metadata signals
 `core.query` MUST expose the frozen dataclass `ParCandidato` with fields
