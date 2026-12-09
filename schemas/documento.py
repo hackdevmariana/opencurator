@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .enums import TipoDocumento
 from .fuente import FuenteItem
 from .procesamiento import GeneracionMetadata, ProcesamientoMetadata
-from .relacion import RelacionMetadata
+from .relacion import Relacion
 from .revision import RevisionMetadata, VigenciaMetadata
 
 _SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
@@ -100,7 +100,7 @@ class DocumentoMetadata(BaseModel):
     resumen: Optional[str] = None
     autor: Optional[List[str]] = None
     conceptos: List[str] = Field(default_factory=list)
-    relaciones: List[RelacionMetadata] = Field(default_factory=list)
+    relaciones: List[Relacion] = Field(default_factory=list)
 
     # Notes
     notas: List[Nota] = Field(default_factory=list)

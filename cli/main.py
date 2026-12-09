@@ -4,6 +4,7 @@ Spec: openspec/changes/add-cli-layer/specs/cli-layer/spec.md
 Spec: openspec/changes/add-note-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-review-works/specs/cli-layer/spec.md
 Spec: openspec/changes/add-split-from-index/specs/cli-layer/spec.md
+Spec: openspec/changes/add-link-command/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -67,6 +68,7 @@ from core.query import (
     Estadisticas,
     ObraResumen,
     añadir_nota,
+    añadir_relacion,
     buscar_documentos,
     estadisticas,
     listar_obras_por_autor,
@@ -1352,10 +1354,34 @@ def note(
     rich.print(f"Nota añadida a {escape(documento)}")
 
 
-def _tabla_conteo(titulo: str, valores: dict[str, int], columna: str) -> Table:
+@app.command("link")
+@_manejar_errores
+def link(
+    origen: str = typer.Argument(..., help="Documento origen (id o nombre de archivo)"),
+    destino: str = typer.Argument(..., help="Documento destino (id o nombre de archivo)"),
+    tipo: str = typer.Option(
+        ..., "--tipo", help="Tipo de relación (refuta, apoya, amplia, cita, ...)"
+    ),
+    nota: Optional[str] = typer.Option(
+        None, "--nota", help="Anotación libre sobre la relación"
+    ),
+) -> None:
+    """Crea una relación tipada explícita entre dos documentos."""
+    if añadir_relacion(Path.cwd(), origen, destino, tipo, nota):
+        rich.print(
+            f"[green]✓ Relación {escape(tipo)} creada: "
+            f"{escape(origen)} → {escape(destino)}[/green]"
+        )
+        return
+    rich.print("[yellow]La relación ya existe[/yellow]")
+
+
+def _tabla_conteo(
+    titulo: str, valores: dict[str, int], columna: str, unidad: str = "Documentos"
+) -> Table:
     tabla = Table(title=titulo, box=None)
     tabla.add_column(columna)
-    tabla.add_column("Documentos", justify="right")
+    tabla.add_column(unidad, justify="right")
     for valor, cantidad in sorted(valores.items()):
         tabla.add_row(escape(str(valor)), str(cantidad))
     return tabla
@@ -1373,14 +1399,28 @@ def _tabla_top(
 
 
 def _panel_documentos(datos: Estadisticas) -> Panel:
+    relaciones = (
+        _tabla_conteo(
+            "Por tipo de relación",
+            datos.relaciones_por_tipo,
+            "Tipo",
+            unidad="Relaciones",
+        )
+        if datos.relaciones_por_tipo
+        else None
+    )
+    contenido = [
+        f"Total: [bold]{datos.total}[/bold]",
+        f"Notas totales: [bold]{datos.notas_totales}[/bold]",
+        f"Relaciones totales: [bold]{datos.relaciones_totales}[/bold]",
+        _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
+        _tabla_conteo("Por estado", datos.por_estado, "Estado"),
+        _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),
+    ]
+    if relaciones is not None:
+        contenido.append(relaciones)
     return Panel(
-        Group(
-            f"Total: [bold]{datos.total}[/bold]",
-            f"Notas totales: [bold]{datos.notas_totales}[/bold]",
-            _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
-            _tabla_conteo("Por estado", datos.por_estado, "Estado"),
-            _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),
-        ),
+        Group(*contenido),
         title="Documentos",
         expand=False,
     )

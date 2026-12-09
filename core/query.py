@@ -4,6 +4,7 @@ Spec: openspec/changes/add-mcp-server/specs/core-query/spec.md
 Spec: openspec/changes/add-search-stats/specs/core-query/spec.md
 Spec: openspec/changes/add-note-command/specs/core-query/spec.md
 Spec: openspec/changes/add-review-works/specs/core-query/spec.md
+Spec: openspec/changes/add-link-command/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -22,6 +23,7 @@ from typing import Iterable, List, Optional
 from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
 from schemas.documento import DocumentoMetadata, Nota, slugificar
+from schemas.relacion import TIPOS_RELACION, Relacion
 
 INBOX = "00_inbox"
 DOCS = "10_docs"
@@ -72,6 +74,8 @@ class Estadisticas:
     glosario: GlosarioEstadisticas | None
     perfiles: int
     notas_totales: int
+    relaciones_totales: int
+    relaciones_por_tipo: dict[str, int]
 
 
 def rutas_documentos(base: Path) -> list[Path]:
@@ -168,6 +172,54 @@ def añadir_nota(base: Path, id_o_nombre: str, contenido: str) -> None:
     if cuerpo:
         texto += f"\n{cuerpo}\n"
     ruta.write_text(texto, encoding="utf-8")
+
+
+def leer_relaciones(base: Path, id_o_nombre: str) -> list[Relacion]:
+    """Return the document's relations in stored order (``[]`` when none)."""
+    return list(leer_metadatos(base, id_o_nombre).relaciones)
+
+
+def añadir_relacion(
+    base: Path,
+    origen: str,
+    destino: str,
+    tipo: str,
+    nota: Optional[str] = None,
+) -> bool:
+    """Append a typed link to ``origen``; ``False`` when it already exists.
+
+    The destination is stored as its resolved id and the new relation carries
+    ``origen="manual"`` and ``estado="verificado"``. Only the origin's
+    frontmatter is rewritten; its Markdown body is preserved.
+    """
+    if tipo not in TIPOS_RELACION:
+        raise ValueError(
+            f"Tipo de relación inválido: '{tipo}'. "
+            f"Usa: {', '.join(TIPOS_RELACION)}."
+        )
+    _, doc_destino, _ = _resolver_documento(base, destino)
+    ruta, doc_origen, cuerpo = _resolver_documento(base, origen)
+    if doc_origen.id == doc_destino.id:
+        raise ValueError("Un documento no puede relacionarse consigo mismo.")
+    if any(
+        relacion.destino == doc_destino.id and relacion.tipo == tipo
+        for relacion in doc_origen.relaciones
+    ):
+        return False
+    doc_origen.relaciones.append(
+        Relacion(
+            destino=doc_destino.id,
+            tipo=tipo,
+            nota=nota,
+            origen="manual",
+            estado="verificado",
+        )
+    )
+    texto = doc_origen.to_frontmatter()
+    if cuerpo:
+        texto += f"\n{cuerpo}\n"
+    ruta.write_text(texto, encoding="utf-8")
+    return True
 
 
 def listar_obras_por_autor(base: Path) -> dict[str, list[ObraResumen]]:
@@ -435,6 +487,7 @@ def estadisticas(base: Path) -> Estadisticas:
     conceptos: Counter[str] = Counter()
     tags: Counter[str] = Counter()
     notas_totales = 0
+    relaciones: Counter[str] = Counter()
     # listar_documentos orders by id; metrics that break ties by route order
     # need the original 00_inbox/ then 10_docs/ sequence.
     por_ruta = sorted(resumenes, key=lambda resumen: resumen.ruta_relativa)
@@ -443,6 +496,7 @@ def estadisticas(base: Path) -> Estadisticas:
         conceptos.update(_conteo_por_documento(doc.conceptos))
         tags.update(_conteo_por_documento(doc.tags))
         notas_totales += len(doc.notas)
+        relaciones.update(relacion.tipo for relacion in doc.relaciones)
 
     perfiles_dir = base / META / "perfiles"
     perfiles = (
@@ -462,4 +516,8 @@ def estadisticas(base: Path) -> Estadisticas:
         glosario=_estadisticas_glosario(base),
         perfiles=perfiles,
         notas_totales=notas_totales,
+        relaciones_totales=sum(relaciones.values()),
+        relaciones_por_tipo=dict(
+            sorted(relaciones.items(), key=lambda item: (-item[1], item[0]))
+        ),
     )

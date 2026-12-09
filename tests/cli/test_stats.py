@@ -192,3 +192,32 @@ def test_stats_muestra_notas_totales(runner, proyecto):
 
     assert resultado.exit_code == 0, resultado.output
     assert "Notas totales: 3" in resultado.output
+
+
+def test_stats_sin_relaciones_omite_la_tabla_por_tipo(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Relaciones totales: 0" in resultado.output
+    assert "Por tipo de relación" not in resultado.output
+
+
+def test_stats_muestra_relaciones_totales_y_por_tipo(runner, proyecto):
+    from core.query import añadir_relacion
+
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+    _escribir_doc(proyecto / "10_docs", "Beta", "beta")
+    _escribir_doc(proyecto / "10_docs", "Gamma", "gamma")
+    añadir_relacion(proyecto, "alfa", "beta", "refuta")
+    añadir_relacion(proyecto, "beta", "gamma", "refuta")
+    añadir_relacion(proyecto, "beta", "alfa", "apoya")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Relaciones totales: 3" in resultado.output
+    assert "Por tipo de relación" in resultado.output
+    assert "refuta" in resultado.output
+    assert "apoya" in resultado.output

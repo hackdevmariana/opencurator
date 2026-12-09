@@ -24,6 +24,7 @@ from core.query import (
     GlosarioEstadisticas,
     ObraResumen,
     añadir_nota,
+    añadir_relacion,
     buscar_documentos,
     estadisticas,
     leer_documento,
@@ -31,11 +32,13 @@ from core.query import (
     leer_metadatos,
     leer_notas,
     leer_perfil,
+    leer_relaciones,
     listar_documentos,
     listar_obras_por_autor,
     rutas_documentos,
 )
 from schemas.documento import DocumentoMetadata
+from schemas.relacion import TIPOS_RELACION
 
 
 def _escribir_doc(
@@ -591,3 +594,114 @@ def test_listar_obras_por_autor_omite_invalidos_y_tolera_autor_vacio(proyecto: P
 def test_listar_obras_por_autor_falla_sin_proyecto(tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="oc init"):
         listar_obras_por_autor(tmp_path)
+
+
+# --- Relaciones -------------------------------------------------------------
+
+
+def test_anadir_relacion_agrega_y_preserva_el_cuerpo(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+    _, cuerpo_antes = leer_documento(proyecto, "origen")
+
+    assert añadir_relacion(
+        proyecto, "origen", "destino", "apoya", "coincide en el cap. 3"
+    )
+
+    doc, cuerpo_despues = leer_documento(proyecto, "origen")
+    assert cuerpo_despues == cuerpo_antes
+    assert ruta.read_text(encoding="utf-8").startswith("---")
+    assert len(doc.relaciones) == 1
+    relacion = doc.relaciones[0]
+    assert relacion.destino == "destino"
+    assert relacion.tipo == "apoya"
+    assert relacion.nota == "coincide en el cap. 3"
+    assert relacion.origen == "manual"
+    assert relacion.estado == "verificado"
+
+
+def test_anadir_relacion_guarda_el_id_resuelto_por_stem(proyecto: Path):
+    _escribir_doc(
+        proyecto / "00_inbox", "Origen", doc_id="origen", nombre_archivo="otro-nombre.md"
+    )
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino", nombre_archivo="d.md")
+
+    assert añadir_relacion(proyecto, "otro-nombre", "d", "cita")
+
+    assert leer_relaciones(proyecto, "origen")[0].destino == "destino"
+
+
+def test_anadir_relacion_destino_inexistente_no_modifica(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="No existe el documento"):
+        añadir_relacion(proyecto, "origen", "inexistente", "apoya")
+
+    assert ruta.read_text(encoding="utf-8") == antes
+
+
+def test_anadir_relacion_auto_relacion_falla(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="consigo mismo"):
+        añadir_relacion(proyecto, "origen", "origen", "apoya")
+
+    assert ruta.read_text(encoding="utf-8") == antes
+
+
+def test_anadir_relacion_tipo_invalido_falla_listando_permitidos(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc:
+        añadir_relacion(proyecto, "origen", "destino", "relacionado_con")
+
+    for permitido in TIPOS_RELACION:
+        assert permitido in str(exc.value)
+    assert ruta.read_text(encoding="utf-8") == antes
+
+
+def test_anadir_relacion_duplicada_no_escribe(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Destino", doc_id="destino")
+
+    assert añadir_relacion(proyecto, "origen", "destino", "apoya")
+    antes = ruta.read_text(encoding="utf-8")
+
+    assert añadir_relacion(proyecto, "origen", "destino", "apoya", "otra nota") is False
+
+    assert ruta.read_text(encoding="utf-8") == antes
+    assert len(leer_relaciones(proyecto, "origen")) == 1
+
+
+def test_leer_relaciones_devuelve_orden_y_lista_vacia(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Origen", doc_id="origen")
+    _escribir_doc(proyecto / "10_docs", "Alfa", doc_id="alfa")
+    _escribir_doc(proyecto / "10_docs", "Beta", doc_id="beta")
+
+    assert leer_relaciones(proyecto, "origen") == []
+
+    añadir_relacion(proyecto, "origen", "alfa", "apoya")
+    añadir_relacion(proyecto, "origen", "beta", "refuta")
+
+    assert [relacion.destino for relacion in leer_relaciones(proyecto, "origen")] == [
+        "alfa",
+        "beta",
+    ]
+
+
+def test_estadisticas_cuenta_relaciones_por_tipo(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    _escribir_doc(proyecto / "10_docs", "Beta", doc_id="beta")
+    _escribir_doc(proyecto / "10_docs", "Gamma", doc_id="gamma")
+    añadir_relacion(proyecto, "alfa", "beta", "refuta")
+    añadir_relacion(proyecto, "beta", "gamma", "refuta")
+    añadir_relacion(proyecto, "beta", "alfa", "apoya")
+
+    datos = estadisticas(proyecto)
+
+    assert datos.relaciones_totales == 3
+    assert list(datos.relaciones_por_tipo.items()) == [("refuta", 2), ("apoya", 1)]

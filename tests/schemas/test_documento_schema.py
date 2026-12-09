@@ -176,12 +176,10 @@ def test_classification_defaults_are_empty():
 def test_invalid_nested_relation_is_rejected():
     with pytest.raises(ValidationError) as exc:
         _minima(
-            relaciones=[
-                {"destino": "otra-escuela", "tipo": "relacionado_con", "estado": "pendiente"}
-            ]
+            relaciones=[{"destino": "otra-escuela", "tipo": "relacionado_con"}]
         )
     message = str(exc.value)
-    for allowed in ("sugerida", "confirmada", "rechazada"):
+    for allowed in ("refuta", "apoya", "amplia", "cita", "contrasta", "influye", "depende_de"):
         assert allowed in message
 
 
