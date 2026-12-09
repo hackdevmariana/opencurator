@@ -8,6 +8,7 @@ Spec: openspec/changes/add-link-command/specs/cli-layer/spec.md
 Spec: openspec/changes/add-analyze-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-review-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-export-obsidian/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-09-add-remove-command/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -77,8 +78,11 @@ from core.query import (
     buscar_documentos,
     ParCandidato,
     detectar_candidatos,
+    eliminar_documento,
     estadisticas,
+    leer_metadatos,
     listar_obras_por_autor,
+    referencias_entrantes,
     rutas_documentos,
 )
 from core.generation.profile import (
@@ -1415,6 +1419,36 @@ def link(
         )
         return
     rich.print("[yellow]La relación ya existe[/yellow]")
+
+
+@app.command("remove")
+@_manejar_errores
+def remove(
+    documento: str = typer.Argument(..., help="ID o nombre de archivo del documento"),
+    cascade: bool = typer.Option(
+        False,
+        "--cascade",
+        help="Purga las relaciones y dependencias entrantes antes de borrar",
+    ),
+    yes: bool = typer.Option(False, "--yes", help="No pedir confirmación"),
+) -> None:
+    """Elimina un documento manteniendo la integridad del grafo."""
+    base = Path.cwd()
+    meta = leer_metadatos(base, documento)
+    referencias = referencias_entrantes(base, meta.id)
+    if referencias and not cascade:
+        # Delega en el core su ValueError canónico (conteos + --cascade),
+        # sin escribir nada y sin pedir confirmación antes de fallar.
+        eliminar_documento(base, meta.id)
+    if not yes and not typer.confirm(f"¿Eliminar '{meta.id}'?"):
+        rich.print("[yellow]Cancelado.[/yellow] No se eliminó ningún archivo.")
+        raise typer.Exit(code=0)
+    resultado = eliminar_documento(base, meta.id, cascade=cascade)
+    rich.print(
+        f"[green]✓ Documento '{resultado.id_borrado}' eliminado; "
+        f"{resultado.referencias_purgadas} referencias purgadas en "
+        f"{resultado.documentos_afectados} documentos[/green]"
+    )
 
 
 def _avisar_sin_relaciones(umbral: float) -> None:

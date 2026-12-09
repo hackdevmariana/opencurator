@@ -7,6 +7,7 @@ Spec: openspec/changes/add-review-works/specs/core-query/spec.md
 Spec: openspec/changes/add-link-command/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-review-relations/specs/core-query/spec.md
+Spec: openspec/changes/2026-12-09-add-remove-command/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -20,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, get_args
+from typing import Any, Iterable, List, Literal, Optional, get_args
 
 from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosario
 from core.names import normalizar_autor
@@ -79,6 +80,20 @@ class ParCandidato:
     origen: str  # id del documento origen
     destino: str  # id del documento destino
     señales: dict[str, Any]  # señales detectadas
+
+
+@dataclass(frozen=True)
+class ReferenciaEntrante:
+    documento_origen: str
+    tipo_referencia: Literal["relacion", "basado_en"]
+    indice: int  # posición dentro de relaciones o basado_en
+
+
+@dataclass(frozen=True)
+class ResumenBorrado:
+    id_borrado: str
+    referencias_purgadas: int
+    documentos_afectados: int
 
 
 @dataclass(frozen=True)
@@ -351,6 +366,97 @@ def añadir_relacion(
         texto += f"\n{cuerpo}\n"
     ruta.write_text(texto, encoding="utf-8")
     return True
+
+
+def referencias_entrantes(base: Path, id_o_nombre: str) -> list[ReferenciaEntrante]:
+    """Relations and dependencies of other documents pointing at this one."""
+    _, doc_objetivo, _ = _resolver_documento(base, id_o_nombre)
+    referencias: list[ReferenciaEntrante] = []
+    for archivo in rutas_documentos(base):
+        cargado = _cargar_documento(archivo)
+        if cargado is None:
+            continue
+        doc, _ = cargado
+        for indice, relacion in enumerate(doc.relaciones):
+            if relacion.destino == doc_objetivo.id:
+                referencias.append(
+                    ReferenciaEntrante(doc.id, "relacion", indice)
+                )
+        for indice, dependencia in enumerate(doc.basado_en):
+            if dependencia.documento_id == doc_objetivo.id:
+                referencias.append(
+                    ReferenciaEntrante(doc.id, "basado_en", indice)
+                )
+    referencias.sort(
+        key=lambda referencia: (
+            referencia.documento_origen,
+            referencia.tipo_referencia,
+            referencia.indice,
+        )
+    )
+    return referencias
+
+
+def eliminar_documento(
+    base: Path, id_o_nombre: str, cascade: bool = False
+) -> ResumenBorrado:
+    """Delete a document, optionally purging its incoming references.
+
+    Without ``cascade`` the delete is refused (``ValueError``) while other
+    documents still point at it. With ``cascade`` the affected frontmatters are
+    rewritten first (bodies preserved) and the file is unlinked last. Chapters
+    whose ``libro_original`` is the deleted id are left untouched.
+    """
+    ruta, doc, _ = _resolver_documento(base, id_o_nombre)
+    referencias = referencias_entrantes(base, doc.id)
+    if referencias and not cascade:
+        documentos = len({referencia.documento_origen for referencia in referencias})
+        raise ValueError(
+            f"'{doc.id}' tiene {len(referencias)} referencias entrantes en "
+            f"{documentos} documentos. Usa --cascade para purgarlas."
+        )
+
+    purgadas = 0
+    afectados = 0
+    if referencias:
+        por_origen: dict[str, list[ReferenciaEntrante]] = {}
+        for referencia in referencias:
+            por_origen.setdefault(referencia.documento_origen, []).append(referencia)
+        for origen_id, entrantes in por_origen.items():
+            ruta_origen, doc_origen, cuerpo_origen = _resolver_documento(
+                base, origen_id
+            )
+            if doc_origen.libro_original == doc.id:
+                continue
+            indices_relaciones = sorted(
+                (
+                    referencia.indice
+                    for referencia in entrantes
+                    if referencia.tipo_referencia == "relacion"
+                ),
+                reverse=True,
+            )
+            for indice in indices_relaciones:
+                del doc_origen.relaciones[indice]
+            indices_dependencias = sorted(
+                (
+                    referencia.indice
+                    for referencia in entrantes
+                    if referencia.tipo_referencia == "basado_en"
+                ),
+                reverse=True,
+            )
+            for indice in indices_dependencias:
+                del doc_origen.basado_en[indice]
+            texto = doc_origen.to_frontmatter()
+            if cuerpo_origen:
+                texto += f"\n{cuerpo_origen}\n"
+            ruta_origen.write_text(texto, encoding="utf-8")
+            purgadas += len(entrantes)
+            afectados += 1
+
+    ruta.unlink()
+    return ResumenBorrado(doc.id, purgadas, afectados)
 
 
 def listar_obras_por_autor(base: Path) -> dict[str, list[ObraResumen]]:

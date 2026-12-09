@@ -24,10 +24,13 @@ from core.query import (
     Estadisticas,
     GlosarioEstadisticas,
     ObraResumen,
+    ReferenciaEntrante,
+    ResumenBorrado,
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
     detectar_candidatos,
+    eliminar_documento,
     estadisticas,
     leer_documento,
     leer_glosario,
@@ -37,9 +40,10 @@ from core.query import (
     leer_relaciones,
     listar_documentos,
     listar_obras_por_autor,
+    referencias_entrantes,
     rutas_documentos,
 )
-from schemas.documento import DocumentoMetadata
+from schemas.documento import DependenciaDocumento, DocumentoMetadata
 from schemas.relacion import TIPOS_RELACION
 
 
@@ -903,3 +907,125 @@ def test_par_candidato_es_inmutable(proyecto: Path):
 
     with pytest.raises(FrozenInstanceError):
         candidato.origen = "otro"
+
+
+# --- referencias_entrantes / eliminar_documento ------------------------------
+
+_HASH_DEPENDENCIA = "sha256:" + "b" * 64
+
+
+def _escribir_con_dependencia(
+    directorio: Path, titulo: str, doc_id: str, destino: str
+) -> Path:
+    doc = ensamblar_documento(
+        "Cuerpo del documento.",
+        {"titulo": titulo, "tags": [], "conceptos": [], "resumen": "Resumen."},
+        {"id": "fuente-origen", "tipo": "pdf", "archivo_original": "origen.pdf"},
+    )
+    doc.id = doc_id
+    doc.basado_en = [
+        DependenciaDocumento(documento_id=destino, hash_cuerpo=_HASH_DEPENDENCIA)
+    ]
+    directorio.mkdir(parents=True, exist_ok=True)
+    ruta = directorio / f"{doc_id}.md"
+    ruta.write_text(doc.to_markdown("Cuerpo del documento."), encoding="utf-8")
+    return ruta
+
+
+def test_referencias_entrantes_detecta_relacion_y_dependencia(proyecto: Path):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    _escribir_doc(proyecto / "00_inbox", "Delta", doc_id="delta")
+    _escribir_con_dependencia(proyecto / "00_inbox", "Beta", "beta", "alfa")
+    _escribir_con_dependencia(proyecto / "10_docs", "Gamma", "gamma", "alfa")
+    añadir_relacion(proyecto, "beta", "delta", "cita")
+    añadir_relacion(proyecto, "beta", "alfa", "apoya")
+
+    referencias = referencias_entrantes(proyecto, "alfa")
+
+    assert referencias == [
+        ReferenciaEntrante("beta", "basado_en", 0),
+        ReferenciaEntrante("beta", "relacion", 1),
+        ReferenciaEntrante("gamma", "basado_en", 0),
+    ]
+
+
+def test_eliminar_sin_referencias_borra_solo_el_fichero(proyecto: Path):
+    ruta = _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    otra = _escribir_doc(proyecto / "10_docs", "Beta", doc_id="beta")
+    antes = otra.read_bytes()
+
+    resumen = eliminar_documento(proyecto, "alfa")
+
+    assert resumen == ResumenBorrado("alfa", 0, 0)
+    assert not ruta.exists()
+    assert otra.read_bytes() == antes
+
+
+def test_eliminar_cascade_purga_y_preserva_cuerpos(proyecto: Path):
+    alfa = _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    _escribir_doc(proyecto / "00_inbox", "Beta", doc_id="beta")
+    _escribir_con_dependencia(proyecto / "10_docs", "Gamma", "gamma", "alfa")
+    añadir_relacion(proyecto, "beta", "alfa", "apoya")
+    _, cuerpo_beta = leer_documento(proyecto, "beta")
+    _, cuerpo_gamma = leer_documento(proyecto, "gamma")
+
+    resumen = eliminar_documento(proyecto, "alfa", cascade=True)
+
+    assert resumen == ResumenBorrado("alfa", 2, 2)
+    assert not alfa.exists()
+    assert leer_relaciones(proyecto, "beta") == []
+    assert leer_metadatos(proyecto, "gamma").basado_en == []
+    assert leer_documento(proyecto, "beta")[1] == cuerpo_beta
+    assert leer_documento(proyecto, "gamma")[1] == cuerpo_gamma
+
+
+def test_eliminar_sin_cascade_con_referencias_no_borra(proyecto: Path):
+    alfa = _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    beta = _escribir_doc(proyecto / "00_inbox", "Beta", doc_id="beta")
+    añadir_relacion(proyecto, "beta", "alfa", "apoya")
+    antes_beta = beta.read_bytes()
+
+    with pytest.raises(
+        ValueError, match=r"1 referencias entrantes en 1 documentos.*--cascade"
+    ):
+        eliminar_documento(proyecto, "alfa")
+
+    assert alfa.exists()
+    assert beta.read_bytes() == antes_beta
+
+
+def test_eliminar_capitulos_intactos(proyecto: Path):
+    alfa = _escribir_doc(proyecto / "00_inbox", "Alfa", doc_id="alfa")
+    capitulo = ensamblar_documento(
+        "Cuerpo del capítulo.",
+        {"titulo": "Alfa — Capítulo 1", "tags": [], "conceptos": [], "resumen": "R."},
+        {"id": "fuente-origen", "tipo": "pdf", "archivo_original": "origen.pdf"},
+    )
+    capitulo.id = "alfa-cap-01"
+    capitulo.libro_original = "alfa"
+    capitulo.numero_capitulo = 1
+    ruta_capitulo = proyecto / "10_docs" / "alfa-cap-01.md"
+    ruta_capitulo.write_text(
+        capitulo.to_markdown("Cuerpo del capítulo."), encoding="utf-8"
+    )
+    añadir_relacion(proyecto, "alfa-cap-01", "alfa", "apoya")
+    antes_capitulo = ruta_capitulo.read_bytes()
+
+    resumen = eliminar_documento(proyecto, "alfa", cascade=True)
+
+    assert resumen == ResumenBorrado("alfa", 0, 0)
+    assert not alfa.exists()
+    assert ruta_capitulo.read_bytes() == antes_capitulo
+    assert leer_metadatos(proyecto, "alfa-cap-01").libro_original == "alfa"
+
+
+def test_eliminar_documento_desconocido(proyecto: Path):
+    with pytest.raises(FileNotFoundError, match="No existe el documento"):
+        eliminar_documento(proyecto, "fantasma")
+
+
+def test_referencias_y_eliminar_fallan_sin_proyecto(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        referencias_entrantes(tmp_path, "alfa")
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        eliminar_documento(tmp_path, "alfa")
