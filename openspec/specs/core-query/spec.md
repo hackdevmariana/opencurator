@@ -128,6 +128,17 @@ scrubbed. The purge MUST complete before the file is unlinked so a failed
 write leaves the target document in place, and no other file under
 `00_inbox/` or `10_docs/` (nor any `_meta/` file) MUST be modified.
 
+`listar_criterios(base, nivel=None)` MUST return a list of frozen
+`ResumenCriterio` records with fields `id`, `titulo`, `nivel`, `ambito` and
+`ruta_relativa`, computed from `listar_documentos(base, tipo="criterio")` plus
+each criterion's metadata (the schema guarantees every criterion declares a
+`nivel`), filtered by exact `nivel` when it is given and kept in document order;
+it MUST return `[]` when there are no criteria. The `Estadisticas` dataclass MUST
+additionally expose `criterios_totales: int` and `criterios_por_nivel:
+dict[str, int]`: `estadisticas` MUST count every valid `criterio` document
+exactly once and MUST order `criterios_por_nivel` by count descending then level
+ascending so repeated runs return the same sequence.
+
 #### Scenario: listar_documentos returns summaries and skips invalid files
 - **WHEN** the project has two valid documents and one file with invalid frontmatter
 - **THEN** `listar_documentos` returns two summaries ordered by id and does not raise
@@ -306,6 +317,18 @@ write leaves the target document in place, and no other file under
 #### Scenario: an unknown document or a missing project fails
 - **WHEN** either function runs for an unknown id, or in a directory without `00_inbox/` and `10_docs/`
 - **THEN** each raises `FileNotFoundError` (the second mentioning `oc init`) and no file is modified
+
+#### Scenario: listar_criterios filters by level
+- **WHEN** the project holds one `preferencia` and two `obligacion` criteria and `listar_criterios(base, nivel="obligacion")` runs
+- **THEN** it returns the two `obligacion` `ResumenCriterio` records with their id, titulo, nivel, ambito and ruta_relativa, in document order
+
+#### Scenario: listar_criterios returns every criterion without a filter
+- **WHEN** `listar_criterios(base)` runs over a project with criteria
+- **THEN** all of them are returned in document order, and `[]` when there are none
+
+#### Scenario: statistics count criteria by level deterministically
+- **WHEN** the project holds two `obligacion` and one `preferencia` criterion
+- **THEN** `estadisticas(base)` reports `criterios_totales == 3` and `criterios_por_nivel` ordered `obligacion` (2) before `preferencia` (1)
 
 ### Requirement: candidate detection MUST find document pairs with metadata signals
 `core.query` MUST expose the frozen dataclass `ParCandidato` with fields

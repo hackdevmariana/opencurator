@@ -1,4 +1,13 @@
-## MODIFIED Requirements
+## REMOVED Requirements
+
+### Requirement: the MCP server MUST expose six thin query tools
+**Reason**: el servidor pasa de seis a siete herramientas con la incorporación
+de `list_criteria`; el requisito se reemplaza por su versión de siete
+herramientas.
+**Migration**: los tests que afirman seis herramientas se actualizan a siete
+en este mismo change.
+
+## ADDED Requirements
 
 ### Requirement: the MCP server MUST expose seven thin query tools
 The `mcp_server` package (named `mcp_server/`, not `mcp/`) MUST provide
