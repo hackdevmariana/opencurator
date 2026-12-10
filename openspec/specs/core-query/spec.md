@@ -86,7 +86,12 @@ that contain them; a `GlosarioEstadisticas` with the total number of terms and
 the number of definitions equal to the `_(definición no disponible)_`
 placeholder (field `None` when `_meta/glosario.md` does not exist, instead of
 raising); and the number of `*.md` files under `_meta/perfiles/` (0 when the
-directory does not exist). Authors MUST be grouped with `normalizar_autor`
+directory does not exist); and `vencidos`, equal to the number of documents
+returned by `documentos_vencidos(base)` (the default 180-day threshold); and
+`vencidos_por_confianza: dict[str, int]`, counting the expired documents by
+their `nivel_confianza` (documents without one counted as `sin_verificar`),
+ordered by level ascending.
+Authors MUST be grouped with `normalizar_autor`
 from `core.names` so that name variants share one entry: each group counts
 each document at most once, its label is the most frequent original form
 across the documents, and ties on that frequency are broken by the first
@@ -330,6 +335,14 @@ ascending so repeated runs return the same sequence.
 - **WHEN** the project holds two `obligacion` and one `preferencia` criterion
 - **THEN** `estadisticas(base)` reports `criterios_totales == 3` and `criterios_por_nivel` ordered `obligacion` (2) before `preferencia` (1)
 
+#### Scenario: estadisticas counts expired documents
+- **WHEN** the project holds one document verified 200 days ago and one verified today
+- **THEN** `estadisticas(base).vencidos` is 1
+
+#### Scenario: estadisticas counts expired documents by confidence
+- **WHEN** the project holds expired documents with `nivel_confianza` `alto` and `medio` and one expired without `nivel_confianza`
+- **THEN** `estadisticas(base).vencidos` is 3 and `vencidos_por_confianza` is `{"alto": 1, "medio": 1, "sin_verificar": 1}`
+
 ### Requirement: candidate detection MUST find document pairs with metadata signals
 `core.query` MUST expose the frozen dataclass `ParCandidato` with fields
 `origen: str`, `destino: str` and `señales: dict[str, Any]`, and the pure
@@ -391,4 +404,89 @@ signals MUST be omitted, and the returned list MUST be ordered by (`origen`,
 #### Scenario: detection does not modify any file
 - **WHEN** candidates are detected
 - **THEN** every file under `00_inbox/` and `10_docs/` is byte-identical
+
+### Requirement: expired documents MUST be listed deterministically
+`core.query` MUST expose the frozen dataclass `DocumentoVencido` with fields
+`id: str`, `titulo: str`, `fecha_verificacion: datetime`,
+`dias_desde_verificacion: Optional[int]`, `nivel_confianza: Optional[str]`,
+`verificado_por: Optional[str]` and `ruta_relativa: str`, and the pure
+functions `documentos_vencidos(base: Path, dias_max: int = 180, ahora:
+Optional[datetime] = None) -> list[DocumentoVencido]` and
+`vigencia_caducada(base: Path, ahora: Optional[datetime] = None) ->
+list[DocumentoVencido]`, with no Rich/Typer dependency, no LLM and no file
+writes.
+
+`documentos_vencidos` MUST walk the valid documents (skipping files with
+invalid frontmatter as `listar_documentos` does), MUST consider only
+documents whose `vigencia.fecha_verificacion` is present, MUST compute
+`dias_desde_verificacion` as `(ahora - fecha_verificacion).days` with `ahora`
+defaulting to the current UTC time (a naive `fecha_verificacion` MUST be
+treated as UTC), MUST return only documents where that value is strictly
+greater than `dias_max`, MUST order the result by `dias_desde_verificacion`
+descending then `id` ascending, and MUST raise `FileNotFoundError` mentioning
+`oc init` when neither `00_inbox/` nor `10_docs/` exists.
+
+`vigencia_caducada` MUST return the valid documents whose
+`vigencia.caduca_en` is present and `<= ahora` (same default for `ahora`),
+with `dias_desde_verificacion` `None` when the document has no
+`fecha_verificacion` (otherwise computed as above), ordered by
+`dias_desde_verificacion` descending with `None` last then `id` ascending,
+and the same `oc init` error.
+
+#### Scenario: only documents past the threshold are returned
+- **WHEN** the fixture holds one document verified today, one verified 200 days ago and one without fecha_verificacion, and `documentos_vencidos(base)` runs
+- **THEN** only the 200-day document is returned with `dias_desde_verificacion` 200, its `nivel_confianza` and `ruta_relativa`
+
+#### Scenario: a document exactly at the threshold is not returned
+- **WHEN** a document was verified exactly `dias_max` days ago
+- **THEN** it is not included (the comparison is strictly greater)
+
+#### Scenario: a custom threshold changes the cut
+- **WHEN** `documentos_vencidos(base, dias_max=365)` runs on the same fixture
+- **THEN** `[]` is returned
+
+#### Scenario: the order is deterministic
+- **WHEN** two documents expired 250 and 200 days ago and a third ties with one of them on days
+- **THEN** they come back by days descending, ties broken by `id` ascending
+
+#### Scenario: caducados are filtered by caduca_en
+- **WHEN** one document has `caduca_en` in the past, one in the future and one without it
+- **THEN** only the past one is returned by `vigencia_caducada`
+
+#### Scenario: a missing project fails with oc init
+- **WHEN** neither `00_inbox/` nor `10_docs/` exists
+- **THEN** `FileNotFoundError` mentioning `oc init` is raised and no file is modified
+
+### Requirement: vigencia MUST be updatable through a pure core function
+`core.query` MUST expose the pure function `actualizar_vigencia(base,
+id_o_nombre, *, fuente=None, confianza="medio", caduca_en=None,
+verificado_por="manual", ahora=None) -> DocumentoMetadata` with no Rich/Typer
+dependency. It MUST resolve the document by exact id or file stem, raising
+`FileNotFoundError` when unknown and `FileNotFoundError` mentioning
+`oc init` when the project is missing; it MUST raise `ValueError` listing
+`alto`, `medio` and `bajo` when `confianza` is outside that set, before any
+write. It MUST set `vigencia.fecha_verificacion` to `ahora` (default current
+UTC), `vigencia.estado` to `"vigente"`, `vigencia.nivel_confianza` to
+`confianza` and `vigencia.verificado_por` to `verificado_por`;
+`vigencia.fuente_verificacion` and `vigencia.caduca_en` MUST be set only when
+the corresponding argument is given (previous values are kept otherwise). It
+MUST rewrite only that file's frontmatter with the same `to_frontmatter()`
+round-trip as `añadir_nota`, the Markdown body preserved byte for byte, and
+MUST NOT modify any other file.
+
+#### Scenario: verify updates the tracing fields and preserves the body
+- **WHEN** `actualizar_vigencia(base, "alfa", confianza="alto", fuente="https://ejemplo.org", verificado_por="luis")` runs on a document with a Markdown body
+- **THEN** the frontmatter gains the current UTC `fecha_verificacion`, `estado: vigente`, `nivel_confianza: alto`, the fuente and `verificado_por: luis`, and the body is byte-identical
+
+#### Scenario: fields not given are kept
+- **WHEN** the document already holds `caduca_en` and `fuente_verificacion` and neither argument is passed
+- **THEN** both previous values survive the update
+
+#### Scenario: an invalid confianza fails without writing
+- **WHEN** `confianza="altisimo"` is passed
+- **THEN** a `ValueError` lists `alto`, `medio` and `bajo` and no file is modified
+
+#### Scenario: unknown document or missing project fails
+- **WHEN** the id does not exist, or neither `00_inbox/` nor `10_docs/` exists
+- **THEN** `FileNotFoundError` is raised (the second mentioning `oc init`) and no file is modified
 

@@ -678,7 +678,8 @@ MUST surface the usual `oc init` error with exit code 2.
 `Conceptos y tags` and `Glosario y perfiles`, with small tables: `Documentos`
 shows `Total: N`, the lines `Notas totales: M` (the `notas_totales` value),
 `Relaciones totales: R` (the `relaciones_totales` value) and
-`Criterios: N` (the `criterios_totales` value, ALWAYS shown), and the tables
+`Criterios: N` (the `criterios_totales` value, ALWAYS shown) and
+`Vencidos: N` (the `vencidos` value, ALWAYS shown), and the tables
 `Por directorio` (keys `00_inbox` and `10_docs`), `Por estado` and `Por tipo`;
 when the project holds at least one relation, `Documentos` MUST additionally
 show a table headed `Por tipo de relación` with one row per type and its count,
@@ -686,7 +687,12 @@ ordered count descending then type ascending, and it MUST be omitted when there
 are no relations; when the project holds at least one criterion, `Documentos`
 MUST additionally show a table headed `Por nivel de criterio` with one row per
 level and its count, ordered by level ascending, and it MUST be omitted when
-there are none; `Autores` shows the top 5 groups
+there are none; when the project holds at least one expired document,
+`Documentos` MUST additionally show a table headed `Por nivel de confianza`
+with one row per observed confidence level among the expired documents
+(documents without `nivel_confianza` counted as `sin_verificar`), ordered by
+level ascending, and it MUST be omitted when there are none; `Autores` shows
+the top 5 groups
 of authors with the columns `Autor` (the most frequent original form of the
 group) and `Documentos`; `Conceptos y tags` shows a table headed `Conceptos`
 with the top 10 concepts and the number of documents that contain each one,
@@ -729,6 +735,18 @@ with `Perfiles` and exit 0. The command MUST exit 0 on a normal run
 - **WHEN** the project holds two `obligacion` and one `preferencia` criterion
 - **THEN** the `Documentos` panel includes `Criterios: 3` and a
   `Por nivel de criterio` table listing every observed level with its count,
+  ordered by level ascending, and the exit code is 0
+
+#### Scenario: stats always shows the expired count
+- **WHEN** the project holds no expired document
+- **THEN** the `Documentos` panel includes the line `Vencidos: 0` and no
+  `Por nivel de confianza` table, and the exit code is 0
+
+#### Scenario: stats shows the confidence table for expired documents
+- **WHEN** the project holds two expired documents with `nivel_confianza`
+  `alto` and `medio` and one expired without `nivel_confianza`
+- **THEN** the `Documentos` panel includes `Vencidos: 3` and a
+  `Por nivel de confianza` table listing `alto`, `medio` and `sin_verificar`,
   ordered by level ascending, and the exit code is 0
 
 #### Scenario: a missing glossary warns without failing
@@ -1432,4 +1450,75 @@ message `✓ Criterio '<id>' creado en <ruta>` naming the written path and exit 
 #### Scenario: generate criterion runs without config.yaml or an LLM
 - **WHEN** the project has no `config.yaml`
 - **THEN** the criterion is created and the exit code is 0
+
+### Requirement: the CLI MUST expose a check-vigencia command
+`oc check-vigencia [--dias N] [--caducados]` MUST be a subcommand that MUST
+NOT call any LLM and MUST NOT read `config.yaml`. With no flags it MUST
+delegate to `documentos_vencidos(Path.cwd(), dias_max=N or 180)`; with
+`--caducados` it MUST delegate to `vigencia_caducada(Path.cwd())` instead
+(`--dias` is ignored in that mode). A missing project MUST exit 2 through the
+red `oc init` error. With no expired documents it MUST print the green
+message `✓ No hay documentos vencidos` and exit 0. Otherwise it MUST render a
+Rich table with the columns `ID`, `Título`, `Días`, `Confianza` and
+`Verificado por` (rendering `-` for `None` values) plus the yellow summary
+`Aviso: N documentos vencidos`, and exit 0.
+
+#### Scenario: the default threshold filters the fixture
+- **WHEN** the fixture holds one document verified today, one 200 days ago and one without fecha_verificacion, and `oc check-vigencia` runs
+- **THEN** the table shows only the 200-day row with its confidence and verifier, the yellow `Aviso: 1 documentos vencidos` appears and the exit code is 0
+
+#### Scenario: a custom threshold changes the cut
+- **WHEN** `oc check-vigencia --dias 365` runs on the same fixture
+- **THEN** the green `✓ No hay documentos vencidos` message is shown and the exit code is 0
+
+#### Scenario: --caducados lists only expired caduca_en
+- **WHEN** one document has `caduca_en` in the past and another in the future, and `--caducados` is passed
+- **THEN** only the past one is listed
+
+#### Scenario: the command runs without config.yaml or an LLM
+- **WHEN** the project has no `config.yaml`
+- **THEN** the table renders and the exit code is 0
+
+#### Scenario: an uninitialized project fails with oc init
+- **WHEN** neither `00_inbox/` nor `10_docs/` exists
+- **THEN** the red `oc init` error is shown and the exit code is 2
+
+### Requirement: the CLI MUST expose a verify command
+`oc verify <documento> [--fuente URL] [--confianza alto|medio|bajo] [--caduca-en YYYY-MM-DD] [--verificador slug]` MUST be a subcommand that MUST NOT
+call any LLM and MUST delegate the update to
+`core.query.actualizar_vigencia`. It MUST parse `--caduca-en` as a calendar
+date stored as the end of that UTC day (23:59:59), exiting 2 with a red error
+when the value is not a valid `YYYY-MM-DD` date. `--confianza` MUST default to
+`medio` and MUST accept only `alto`, `medio` and `bajo` (exit 2 listing the
+three otherwise). `--verificador` MUST default to the slug of the `curador`
+field of `config.yaml` when that config exists and defines a non-empty slug,
+and to `manual` otherwise (a missing or unreadable config MUST NOT fail the
+command). A missing project or an unknown document MUST exit 2 through the red
+errors. On success it MUST print the green message `✓ Documento '<id>'
+verificado (confianza: <nivel_confianza>)` and exit 0, with the Markdown body
+byte-identical.
+
+#### Scenario: verify updates the document
+- **WHEN** `oc verify alfa --confianza alto --fuente https://ejemplo.org` runs on an existing document
+- **THEN** its frontmatter gains the current UTC `fecha_verificacion`, `estado: vigente`, `nivel_confianza: alto` and the fuente, the body is byte-identical, the green message names `alfa` and the exit code is 0
+
+#### Scenario: defaults are medio and manual without a config
+- **WHEN** `oc verify alfa` runs in a project without `config.yaml`
+- **THEN** `nivel_confianza` is `medio`, `verificado_por` is `manual` and the exit code is 0
+
+#### Scenario: the curator slug comes from config
+- **WHEN** `config.yaml` defines `curador: "Luis"` and `--verificador` is not passed
+- **THEN** `verificado_por` is `luis`
+
+#### Scenario: an invalid confianza exits 2 without writing
+- **WHEN** `--confianza altisimo` is passed
+- **THEN** a red error lists `alto`, `medio` and `bajo`, no file is modified and the exit code is 2
+
+#### Scenario: an invalid --caduca-en exits 2
+- **WHEN** `--caduca-en 2026-13-45` is passed
+- **THEN** a red error explains the `YYYY-MM-DD` format and the exit code is 2
+
+#### Scenario: unknown document or missing project fails
+- **WHEN** the document does not exist, or neither `00_inbox/` nor `10_docs/` exists
+- **THEN** the red error is shown and the exit code is 2
 
