@@ -8,7 +8,7 @@ Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
 """
 
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -26,10 +26,12 @@ from core.query import (
     ObraResumen,
     ReferenciaEntrante,
     ResumenBorrado,
+    actualizar_vigencia,
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
     detectar_candidatos,
+    documentos_vencidos,
     eliminar_documento,
     estadisticas,
     leer_documento,
@@ -42,9 +44,11 @@ from core.query import (
     listar_obras_por_autor,
     referencias_entrantes,
     rutas_documentos,
+    vigencia_caducada,
 )
 from schemas.documento import DependenciaDocumento, DocumentoMetadata
 from schemas.relacion import TIPOS_RELACION
+from schemas.revision import VigenciaMetadata
 
 
 def _escribir_doc(
@@ -1050,4 +1054,320 @@ def test_estadisticas_sin_criterios_da_cero(proyecto: Path):
 
     assert stats.criterios_totales == 0
     assert stats.criterios_por_nivel == {}
+
+
+# ---------------------------------------------------------------------------
+# vigencia tracing (spec: add-vigencia-tracing)
+# ---------------------------------------------------------------------------
+
+AHORA = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+
+
+def _hace(dias: int) -> datetime:
+    return AHORA - timedelta(days=dias)
+
+
+def _escribir_vigente(
+    directorio: Path,
+    titulo: str,
+    doc_id: str,
+    *,
+    fecha_verificacion: datetime | None = None,
+    nivel_confianza: str | None = None,
+    verificado_por: str | None = None,
+    fuente_verificacion: str | None = None,
+    caduca_en: datetime | None = None,
+    estado: str = "vigente",
+) -> Path:
+    ruta = _escribir_doc(directorio, titulo, doc_id=doc_id)
+    texto = ruta.read_text(encoding="utf-8")
+    doc = DocumentoMetadata.desde_markdown(texto)
+    _, cuerpo = texto.split("---", 2)[1:]
+    doc.vigencia = VigenciaMetadata(
+        estado=estado,
+        fecha_verificacion=fecha_verificacion,
+        nivel_confianza=nivel_confianza,
+        verificado_por=verificado_por,
+        fuente_verificacion=fuente_verificacion,
+        caduca_en=caduca_en,
+    )
+    ruta.write_text(doc.to_frontmatter() + cuerpo, encoding="utf-8")
+    return ruta
+
+
+def test_documentos_vencidos_filtra_por_umbral(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Reciente",
+        "reciente",
+        fecha_verificacion=_hace(10),
+        nivel_confianza="alto",
+    )
+    _escribir_vigente(
+        proyecto / "10_docs",
+        "Viejo",
+        "viejo",
+        fecha_verificacion=_hace(200),
+        nivel_confianza="medio",
+        verificado_por="luis",
+    )
+    _escribir_vigente(proyecto / "10_docs", "Sin fecha", "sin-fecha")
+
+    vencidos = documentos_vencidos(proyecto, ahora=AHORA)
+
+    assert [vencido.id for vencido in vencidos] == ["viejo"]
+    assert vencidos[0].dias_desde_verificacion == 200
+    assert vencidos[0].nivel_confianza == "medio"
+    assert vencidos[0].verificado_por == "luis"
+    assert vencidos[0].ruta_relativa == "10_docs/viejo.md"
+
+
+def test_documentos_vencidos_umbral_estricto(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox", "Justo", "justo", fecha_verificacion=_hace(180)
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox", "Pasado", "pasado", fecha_verificacion=_hace(181)
+    )
+
+    vencidos = documentos_vencidos(proyecto, ahora=AHORA)
+
+    assert [vencido.id for vencido in vencidos] == ["pasado"]
+
+
+def test_documentos_vencidos_umbral_personalizado(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox", "Viejo", "viejo", fecha_verificacion=_hace(200)
+    )
+
+    assert documentos_vencidos(proyecto, dias_max=365, ahora=AHORA) == []
+
+
+def test_documentos_vencidos_ordena_dias_desc_luego_id(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox", "Beta", "beta", fecha_verificacion=_hace(200)
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox", "Alfa", "alfa", fecha_verificacion=_hace(200)
+    )
+    _escribir_vigente(
+        proyecto / "10_docs", "Gamma", "gamma", fecha_verificacion=_hace(250)
+    )
+
+    vencidos = documentos_vencidos(proyecto, ahora=AHORA)
+
+    assert [vencido.id for vencido in vencidos] == ["gamma", "alfa", "beta"]
+
+
+def test_documentos_vencidos_trata_fecha_naive_como_utc(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Naive",
+        "naive",
+        fecha_verificacion=datetime(2026, 6, 1),
+    )
+
+    vencidos = documentos_vencidos(proyecto, ahora=AHORA)
+
+    assert vencidos[0].dias_desde_verificacion == 192
+
+
+def test_vigencia_caducada_filtra_por_caduca_en(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Pasado",
+        "pasado",
+        fecha_verificacion=_hace(10),
+        caduca_en=AHORA - timedelta(days=1),
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Futuro",
+        "futuro",
+        fecha_verificacion=_hace(10),
+        caduca_en=AHORA + timedelta(days=1),
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox", "Sin caducidad", "sin-caducidad",
+        fecha_verificacion=_hace(10),
+    )
+
+    caducados = vigencia_caducada(proyecto, ahora=AHORA)
+
+    assert [caducado.id for caducado in caducados] == ["pasado"]
+
+
+def test_vigencia_caducada_ordena_dias_desc_con_none_al_final(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Antiguo",
+        "antiguo",
+        fecha_verificacion=_hace(300),
+        caduca_en=AHORA - timedelta(days=1),
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Reciente",
+        "reciente",
+        fecha_verificacion=_hace(100),
+        caduca_en=AHORA - timedelta(days=1),
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Sin fecha",
+        "sin-fecha",
+        estado="obsoleto",
+        caduca_en=AHORA - timedelta(days=1),
+    )
+
+    caducados = vigencia_caducada(proyecto, ahora=AHORA)
+
+    assert [caducado.id for caducado in caducados] == [
+        "antiguo",
+        "reciente",
+        "sin-fecha",
+    ]
+    assert caducados[-1].dias_desde_verificacion is None
+
+
+def test_documentos_vencidos_y_caducados_fallan_sin_proyecto(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        documentos_vencidos(tmp_path)
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        vigencia_caducada(tmp_path)
+
+
+def test_documentos_vencidos_y_caducados_no_modifican_archivos(proyecto: Path):
+    ruta = _escribir_vigente(
+        proyecto / "00_inbox",
+        "Viejo",
+        "viejo",
+        fecha_verificacion=_hace(200),
+        caduca_en=AHORA - timedelta(days=1),
+    )
+    antes = ruta.read_bytes()
+
+    documentos_vencidos(proyecto, ahora=AHORA)
+    vigencia_caducada(proyecto, ahora=AHORA)
+
+    assert ruta.read_bytes() == antes
+
+
+def test_actualizar_vigencia_escribe_trazabilidad_y_preserva_cuerpo(proyecto: Path):
+    ruta = _escribir_vigente(proyecto / "00_inbox", "Alfa", "alfa")
+    _, cuerpo_antes = leer_documento(proyecto, "alfa")
+
+    doc = actualizar_vigencia(
+        proyecto,
+        "alfa",
+        confianza="alto",
+        fuente="https://ejemplo.org",
+        verificado_por="luis",
+        ahora=AHORA,
+    )
+
+    assert doc.vigencia.fecha_verificacion == AHORA
+    assert doc.vigencia.estado == "vigente"
+    assert doc.vigencia.nivel_confianza == "alto"
+    assert doc.vigencia.verificado_por == "luis"
+    assert doc.vigencia.fuente_verificacion == "https://ejemplo.org"
+    _, cuerpo_despues = leer_documento(proyecto, "alfa")
+    assert cuerpo_despues == cuerpo_antes
+
+
+def test_actualizar_vigencia_conserva_campos_no_dados(proyecto: Path):
+    caduca = AHORA + timedelta(days=30)
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Alfa",
+        "alfa",
+        fecha_verificacion=_hace(5),
+        fuente_verificacion="libro original",
+        caduca_en=caduca,
+    )
+
+    doc = actualizar_vigencia(
+        proyecto, "alfa", confianza="bajo", verificado_por="ana", ahora=AHORA
+    )
+
+    assert doc.vigencia.fuente_verificacion == "libro original"
+    assert doc.vigencia.caduca_en == caduca
+
+
+def test_actualizar_vigencia_confianza_invalida_no_escribe(proyecto: Path):
+    ruta = _escribir_vigente(proyecto / "00_inbox", "Alfa", "alfa")
+    antes = ruta.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc:
+        actualizar_vigencia(proyecto, "alfa", confianza="altisimo", ahora=AHORA)
+
+    message = str(exc.value)
+    for allowed in ("alto", "medio", "bajo"):
+        assert allowed in message
+    assert ruta.read_text(encoding="utf-8") == antes
+
+
+def test_actualizar_vigencia_desconocido_o_sin_proyecto_falla(tmp_path: Path):
+    (tmp_path / "00_inbox").mkdir()
+    (tmp_path / "10_docs").mkdir()
+
+    with pytest.raises(FileNotFoundError, match="No existe el documento"):
+        actualizar_vigencia(tmp_path, "fantasma")
+
+    with pytest.raises(FileNotFoundError, match="oc init"):
+        actualizar_vigencia(tmp_path / "sin-proyecto", "alfa")
+
+
+def test_estadisticas_cuenta_vencidos_y_confianza(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Alto",
+        "alto",
+        fecha_verificacion=_hace(200),
+        nivel_confianza="alto",
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Medio",
+        "medio",
+        fecha_verificacion=_hace(190),
+        nivel_confianza="medio",
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Sin verificar",
+        "sin-verificar",
+        fecha_verificacion=_hace(400),
+    )
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Reciente",
+        "reciente",
+        fecha_verificacion=_hace(10),
+        nivel_confianza="alto",
+    )
+
+    stats = estadisticas(proyecto)
+
+    assert stats.vencidos == 3
+    assert stats.vencidos_por_confianza == {
+        "alto": 1,
+        "medio": 1,
+        "sin_verificar": 1,
+    }
+
+
+def test_estadisticas_sin_vencidos_da_cero(proyecto: Path):
+    _escribir_vigente(
+        proyecto / "00_inbox",
+        "Reciente",
+        "reciente",
+        fecha_verificacion=datetime.now(timezone.utc),
+        nivel_confianza="alto",
+    )
+
+    stats = estadisticas(proyecto)
+
+    assert stats.vencidos == 0
+    assert stats.vencidos_por_confianza == {}
 

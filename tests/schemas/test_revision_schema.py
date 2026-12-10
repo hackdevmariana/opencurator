@@ -111,3 +111,82 @@ def test_recommended_date_is_accepted():
 def test_invalid_date_type_is_rejected():
     with pytest.raises(ValidationError):
         VigenciaMetadata(fecha_revision_recomendada="pronto")
+
+
+# ---------------------------------------------------------------------------
+# vigencia tracing (spec: add-vigencia-tracing)
+# ---------------------------------------------------------------------------
+
+
+def test_tracing_fields_are_accepted_and_preserved():
+    verificado = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    caduca = datetime(2027, 12, 1, tzinfo=timezone.utc)
+    vig = VigenciaMetadata(
+        fecha_verificacion=verificado,
+        verificado_por="luis",
+        fuente_verificacion="https://ejemplo.org/fuente",
+        nivel_confianza="alto",
+        caduca_en=caduca,
+    )
+    assert vig.fecha_verificacion == verificado
+    assert vig.verificado_por == "luis"
+    assert vig.fuente_verificacion == "https://ejemplo.org/fuente"
+    assert vig.nivel_confianza == "alto"
+    assert vig.caduca_en == caduca
+
+
+def test_tracing_fields_default_to_none():
+    vig = VigenciaMetadata()
+    for campo in (
+        "fecha_verificacion",
+        "verificado_por",
+        "fuente_verificacion",
+        "nivel_confianza",
+        "caduca_en",
+    ):
+        assert getattr(vig, campo) is None
+
+
+def test_invalid_nivel_confianza_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        VigenciaMetadata(nivel_confianza="altisimo")
+    message = str(exc.value)
+    for allowed in ("alto", "medio", "bajo", "sin_verificar"):
+        assert allowed in message
+
+
+def test_legacy_vigencia_without_tracing_validates():
+    vig = VigenciaMetadata(estado="vigente")
+    assert vig.fecha_verificacion is None
+    assert vig.nivel_confianza is None
+
+
+def test_vigente_with_tracing_and_no_fecha_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        VigenciaMetadata(nivel_confianza="alto")
+    assert "fecha_verificacion" in str(exc.value)
+
+
+def test_caduca_en_alone_does_not_justify_vigente():
+    with pytest.raises(ValidationError) as exc:
+        VigenciaMetadata(caduca_en=datetime(2027, 1, 1, tzinfo=timezone.utc))
+    assert "fecha_verificacion" in str(exc.value)
+
+
+def test_vigente_with_fecha_and_tracing_is_accepted():
+    vig = VigenciaMetadata(
+        fecha_verificacion=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        fuente_verificacion="libro",
+    )
+    assert vig.fuente_verificacion == "libro"
+
+
+def test_obsoleto_keeps_tracing_without_fecha():
+    vig = VigenciaMetadata(estado="obsoleto", verificado_por="luis")
+    assert vig.verificado_por == "luis"
+    assert vig.fecha_verificacion is None
+
+
+def test_blank_verificado_por_is_rejected():
+    with pytest.raises(ValidationError):
+        VigenciaMetadata(verificado_por="   ")

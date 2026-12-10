@@ -8,6 +8,7 @@ Spec: openspec/changes/add-link-command/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-detect-candidates/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-review-relations/specs/core-query/spec.md
 Spec: openspec/changes/2026-12-09-add-remove-command/specs/core-query/spec.md
+Spec: openspec/changes/2026-12-10-add-vigencia-tracing/specs/core-query/spec.md
 
 All functions take ``base: Path`` as the project root and have no dependency
 on Rich or Typer.
@@ -27,6 +28,7 @@ from core.generation.glossary import EntradaGlosario, PLACEHOLDER, parsear_glosa
 from core.names import normalizar_autor
 from schemas.documento import DocumentoMetadata, Nota, slugificar
 from schemas.relacion import TIPOS_RELACION, Relacion
+from schemas.revision import NIVELES_CONFIANZA_VERIFICACION
 
 INBOX = "00_inbox"
 DOCS = "10_docs"
@@ -97,6 +99,17 @@ class ResumenBorrado:
 
 
 @dataclass(frozen=True)
+class DocumentoVencido:
+    id: str
+    titulo: str
+    fecha_verificacion: datetime
+    dias_desde_verificacion: Optional[int]
+    nivel_confianza: Optional[str]
+    verificado_por: Optional[str]
+    ruta_relativa: str
+
+
+@dataclass(frozen=True)
 class GlosarioEstadisticas:
     total_terminos: int
     definiciones_placeholder: int
@@ -118,6 +131,8 @@ class Estadisticas:
     relaciones_por_tipo: dict[str, int]
     criterios_totales: int
     criterios_por_nivel: dict[str, int]
+    vencidos: int
+    vencidos_por_confianza: dict[str, int]
 
 
 def rutas_documentos(base: Path) -> list[Path]:
@@ -169,6 +184,91 @@ def listar_documentos(
             )
         )
     return sorted(resumenes, key=lambda item: item.id)
+
+
+def _normalizar_utc(momento: datetime) -> datetime:
+    """Treat naive datetimes as UTC and normalize aware ones to UTC."""
+    if momento.tzinfo is None:
+        return momento.replace(tzinfo=timezone.utc)
+    return momento.astimezone(timezone.utc)
+
+
+def _instante(ahora: Optional[datetime]) -> datetime:
+    """Reference instant for the validity queries (current UTC by default)."""
+    return _normalizar_utc(ahora) if ahora is not None else datetime.now(timezone.utc)
+
+
+def _resumen_vencido(
+    base: Path, ruta: Path, doc: DocumentoMetadata, dias: Optional[int]
+) -> DocumentoVencido:
+    return DocumentoVencido(
+        id=doc.id,
+        titulo=doc.titulo,
+        fecha_verificacion=doc.vigencia.fecha_verificacion,
+        dias_desde_verificacion=dias,
+        nivel_confianza=doc.vigencia.nivel_confianza,
+        verificado_por=doc.vigencia.verificado_por,
+        ruta_relativa=ruta.relative_to(base).as_posix(),
+    )
+
+
+def documentos_vencidos(
+    base: Path, dias_max: int = 180, ahora: Optional[datetime] = None
+) -> list[DocumentoVencido]:
+    """Documents verified more than ``dias_max`` days ago (deterministic order).
+
+    Only documents carrying ``vigencia.fecha_verificacion`` are considered;
+    the rest are not "expired", just unverified. Order: days descending, id
+    ascending.
+    """
+    referencia = _instante(ahora)
+    vencidos: List[DocumentoVencido] = []
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, _ = cargado
+        fecha = doc.vigencia.fecha_verificacion
+        if fecha is None:
+            continue
+        dias = (referencia - _normalizar_utc(fecha)).days
+        if dias > dias_max:
+            vencidos.append(_resumen_vencido(base, ruta, doc, dias))
+    return sorted(
+        vencidos, key=lambda item: (-item.dias_desde_verificacion, item.id)
+    )
+
+
+def vigencia_caducada(
+    base: Path, ahora: Optional[datetime] = None
+) -> list[DocumentoVencido]:
+    """Documents whose explicit ``vigencia.caduca_en`` is past (deterministic).
+
+    Documents without ``caduca_en`` never appear. Order: days since
+    verification descending with ``None`` last, then id ascending.
+    """
+    referencia = _instante(ahora)
+    caducados: List[DocumentoVencido] = []
+    for ruta in rutas_documentos(base):
+        cargado = _cargar_documento(ruta)
+        if cargado is None:
+            continue
+        doc, _ = cargado
+        caduca = doc.vigencia.caduca_en
+        if caduca is None or _normalizar_utc(caduca) > referencia:
+            continue
+        fecha = doc.vigencia.fecha_verificacion
+        dias = None if fecha is None else (referencia - _normalizar_utc(fecha)).days
+        caducados.append(_resumen_vencido(base, ruta, doc, dias))
+    return sorted(
+        caducados,
+        key=lambda item: (
+            item.dias_desde_verificacion is None,
+            -(item.dias_desde_verificacion or 0),
+            item.id,
+        ),
+    )
+
 
 
 def _autores_compartidos(
@@ -309,9 +409,52 @@ def añadir_nota(base: Path, id_o_nombre: str, contenido: str) -> None:
     ruta.write_text(texto, encoding="utf-8")
 
 
+def actualizar_vigencia(
+    base: Path,
+    id_o_nombre: str,
+    *,
+    fuente: Optional[str] = None,
+    confianza: str = "medio",
+    caduca_en: Optional[datetime] = None,
+    verificado_por: str = "manual",
+    ahora: Optional[datetime] = None,
+) -> DocumentoMetadata:
+    """Record a verification trace, preserving the Markdown body byte a byte.
+
+    ``fuente_verificacion`` and ``caduca_en`` are only overwritten when their
+    argument is given; the previous values survive otherwise. ``confianza`` is
+    validated before any write.
+    """
+    if confianza not in NIVELES_CONFIANZA_VERIFICACION:
+        raise ValueError(
+            "'confianza' inválida; valores permitidos: "
+            + ", ".join(NIVELES_CONFIANZA_VERIFICACION)
+        )
+    if not verificado_por.strip():
+        raise ValueError("'verificado_por' no puede estar vacío")
+    ruta, doc, cuerpo = _resolver_documento(base, id_o_nombre)
+    cambios: dict[str, Any] = {
+        "fecha_verificacion": _instante(ahora),
+        "estado": "vigente",
+        "nivel_confianza": confianza,
+        "verificado_por": verificado_por,
+    }
+    if fuente is not None:
+        cambios["fuente_verificacion"] = fuente
+    if caduca_en is not None:
+        cambios["caduca_en"] = caduca_en
+    doc.vigencia = doc.vigencia.model_copy(update=cambios)
+    texto = doc.to_frontmatter()
+    if cuerpo:
+        texto += f"\n{cuerpo}\n"
+    ruta.write_text(texto, encoding="utf-8")
+    return doc
+
+
 def leer_relaciones(base: Path, id_o_nombre: str) -> list[Relacion]:
     """Return the document's relations in stored order (``[]`` when none)."""
     return list(leer_metadatos(base, id_o_nombre).relaciones)
+
 
 
 def añadir_relacion(
@@ -745,6 +888,11 @@ def estadisticas(base: Path) -> Estadisticas:
         sum(1 for _ in perfiles_dir.glob("*.md")) if perfiles_dir.is_dir() else 0
     )
 
+    vencidos = documentos_vencidos(base)
+    vencidos_por_confianza = Counter(
+        resumen.nivel_confianza or "sin_verificar" for resumen in vencidos
+    )
+
     return Estadisticas(
         total=len(resumenes),
         por_directorio=por_directorio,
@@ -766,4 +914,6 @@ def estadisticas(base: Path) -> Estadisticas:
         criterios_por_nivel=dict(
             sorted(criterios.items(), key=lambda item: (-item[1], item[0]))
         ),
+        vencidos=len(vencidos),
+        vencidos_por_confianza=dict(sorted(vencidos_por_confianza.items())),
     )

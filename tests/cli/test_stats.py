@@ -3,7 +3,7 @@
 Spec: openspec/changes/add-search-stats/specs/cli-layer/spec.md
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,6 +16,7 @@ from core.generation.glossary import (
     renderizar_markdown,
 )
 from core.ingestion.assembler import ensamblar_documento
+from schemas.revision import VigenciaMetadata
 
 
 @pytest.fixture
@@ -253,4 +254,73 @@ def test_stats_tabla_criterios_se_renderiza_ordenada_ascendente(runner, proyecto
     assert resultado.output.index("obligacion") < resultado.output.index(
         "restriccion"
     )
+
+
+def _escribir_vencido(
+    directorio: Path,
+    titulo: str,
+    doc_id: str,
+    *,
+    dias_desde_verificacion: int,
+    nivel_confianza: str | None = None,
+) -> Path:
+    doc = ensamblar_documento(
+        "Cuerpo del documento.",
+        {"titulo": titulo, "tags": [], "conceptos": [], "resumen": "Resumen."},
+        {"id": "fuente-origen", "tipo": "pdf", "archivo_original": "origen.pdf"},
+    )
+    doc.id = doc_id
+    doc.vigencia = VigenciaMetadata(
+        fecha_verificacion=(
+            datetime.now(timezone.utc) - timedelta(days=dias_desde_verificacion)
+        ),
+        nivel_confianza=nivel_confianza,
+    )
+    directorio.mkdir(parents=True, exist_ok=True)
+    destino = directorio / f"{doc_id}.md"
+    destino.write_text(doc.to_markdown("Cuerpo del documento."), encoding="utf-8")
+    return destino
+
+
+def test_stats_muestra_vencidos_y_omite_tabla_sin_vencidos(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Vencidos: 0" in resultado.output
+    assert "Por nivel de confianza" not in resultado.output
+
+
+def test_stats_muestra_tabla_por_nivel_de_confianza(runner, proyecto):
+    _escribir_vencido(
+        proyecto / "00_inbox",
+        "Viejo alto",
+        "viejo-alto",
+        dias_desde_verificacion=200,
+        nivel_confianza="alto",
+    )
+    _escribir_vencido(
+        proyecto / "00_inbox",
+        "Viejo medio",
+        "viejo-medio",
+        dias_desde_verificacion=190,
+        nivel_confianza="medio",
+    )
+    _escribir_vencido(
+        proyecto / "00_inbox",
+        "Viejo sin verificar",
+        "viejo-sin-verificar",
+        dias_desde_verificacion=400,
+    )
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Vencidos: 3" in resultado.output
+    assert "Por nivel de confianza" in resultado.output
+    for nivel in ("alto", "medio", "sin_verificar"):
+        assert nivel in resultado.output
+    assert resultado.output.index("alto") < resultado.output.index("medio")
+    assert resultado.output.index("medio") < resultado.output.index("sin_verificar")
 

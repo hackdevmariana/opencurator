@@ -9,6 +9,7 @@ Spec: openspec/changes/add-analyze-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-review-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-export-obsidian/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-remove-command/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-10-add-vigencia-tracing/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -73,17 +74,20 @@ from core.query import (
     AUTOR_DESCONOCIDO,
     Estadisticas,
     ObraResumen,
+    actualizar_vigencia,
     añadir_nota,
     añadir_relacion,
     buscar_documentos,
     ParCandidato,
     detectar_candidatos,
+    documentos_vencidos,
     eliminar_documento,
     estadisticas,
     leer_metadatos,
     listar_obras_por_autor,
     referencias_entrantes,
     rutas_documentos,
+    vigencia_caducada,
 )
 from core.generation.profile import (
     buscar_menciones,
@@ -1820,11 +1824,22 @@ def _panel_documentos(datos: Estadisticas) -> Panel:
         if datos.criterios_por_nivel
         else None
     )
+    confianza = (
+        _tabla_conteo(
+            "Por nivel de confianza",
+            datos.vencidos_por_confianza,
+            "Nivel",
+            unidad="Vencidos",
+        )
+        if datos.vencidos_por_confianza
+        else None
+    )
     contenido = [
         f"Total: [bold]{datos.total}[/bold]",
         f"Notas totales: [bold]{datos.notas_totales}[/bold]",
         f"Relaciones totales: [bold]{datos.relaciones_totales}[/bold]",
         f"Criterios: [bold]{datos.criterios_totales}[/bold]",
+        f"Vencidos: [bold]{datos.vencidos}[/bold]",
         _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
         _tabla_conteo("Por estado", datos.por_estado, "Estado"),
         _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),
@@ -1833,6 +1848,8 @@ def _panel_documentos(datos: Estadisticas) -> Panel:
         contenido.append(relaciones)
     if criterios is not None:
         contenido.append(criterios)
+    if confianza is not None:
+        contenido.append(confianza)
     return Panel(
         Group(*contenido),
         title="Documentos",
@@ -1885,6 +1902,105 @@ def stats() -> None:
     rich.print(_panel_autores(datos))
     rich.print(_panel_conceptos_tags(datos))
     rich.print(_panel_glosario_perfiles(datos))
+
+
+def _verificador_por_defecto() -> str:
+    """Slug of ``config.yaml``'s ``curador`` when available, else ``manual``."""
+    try:
+        config = load_config()
+    except (OSError, ValidationError, ValueError):
+        return "manual"
+    if not config.curador:
+        return "manual"
+    return slugificar(config.curador) or "manual"
+
+
+@app.command("check-vigencia")
+@_manejar_errores
+def check_vigencia(
+    dias: Optional[int] = typer.Option(
+        None, "--dias", help="Días sin verificación para considerar vencido"
+    ),
+    caducados: bool = typer.Option(
+        False, "--caducados", help="Listar solo documentos con caducidad vencida"
+    ),
+) -> None:
+    """Lista documentos vencidos o caducados sin leer config.yaml ni usar el LLM."""
+    base = Path.cwd()
+    if caducados:
+        pendientes = vigencia_caducada(base)
+    else:
+        pendientes = documentos_vencidos(
+            base, dias_max=180 if dias is None else dias
+        )
+    if not pendientes:
+        rich.print("[green]✓ No hay documentos vencidos[/green]")
+        return
+    tabla = Table()
+    tabla.add_column("ID")
+    tabla.add_column("Título")
+    tabla.add_column("Días", justify="right")
+    tabla.add_column("Confianza")
+    tabla.add_column("Verificado por")
+    for vencido in pendientes:
+        dias_texto = (
+            "-"
+            if vencido.dias_desde_verificacion is None
+            else str(vencido.dias_desde_verificacion)
+        )
+        tabla.add_row(
+            escape(vencido.id),
+            escape(vencido.titulo),
+            dias_texto,
+            escape(vencido.nivel_confianza or "-"),
+            escape(vencido.verificado_por or "-"),
+        )
+    rich.print(tabla)
+    rich.print(f"[yellow]Aviso: {len(pendientes)} documentos vencidos[/yellow]")
+
+
+@app.command("verify")
+@_manejar_errores
+def verify(
+    documento: str = typer.Argument(..., help="Documento (id o nombre de archivo)"),
+    fuente: Optional[str] = typer.Option(
+        None, "--fuente", help="URL o referencia textual de la verificación"
+    ),
+    confianza: str = typer.Option(
+        "medio", "--confianza", help="Nivel de confianza: alto, medio o bajo"
+    ),
+    caduca_en: Optional[str] = typer.Option(
+        None, "--caduca-en", help="Fecha de caducidad (YYYY-MM-DD)"
+    ),
+    verificador: Optional[str] = typer.Option(
+        None, "--verificador", help="Slug del verificador (default: curador)"
+    ),
+) -> None:
+    """Marca un documento como verificado con trazabilidad, sin usar el LLM."""
+    caducidad: Optional[datetime] = None
+    if caduca_en is not None:
+        try:
+            dia = datetime.strptime(caduca_en, "%Y-%m-%d").date()
+        except ValueError:
+            raise ValueError(
+                f"'{caduca_en}' no es una fecha válida (formato YYYY-MM-DD)"
+            ) from None
+        caducidad = datetime(
+            dia.year, dia.month, dia.day, 23, 59, 59, tzinfo=timezone.utc
+        )
+    nombre = verificador if verificador is not None else _verificador_por_defecto()
+    actualizado = actualizar_vigencia(
+        Path.cwd(),
+        documento,
+        fuente=fuente,
+        confianza=confianza,
+        caduca_en=caducidad,
+        verificado_por=nombre,
+    )
+    rich.print(
+        f"[green]✓ Documento '{escape(actualizado.id)}' verificado "
+        f"(confianza: {actualizado.vigencia.nivel_confianza})[/green]"
+    )
 
 
 OPCIONES_REVIEW = {

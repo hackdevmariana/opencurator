@@ -238,7 +238,7 @@ SHA-256 check). Pydantic v2 `field_validator` does not support dotted paths such
 `"revision.hash_aprobado"` on the root model.
 
 ### VigenciaMetadata
-Temporal validity state.
+Temporal validity state, plus an optional verification trace.
 
 ```python
 class VigenciaMetadata(BaseModel):
@@ -247,7 +247,21 @@ class VigenciaMetadata(BaseModel):
     estado: Literal["vigente", "requiere_revision", "obsoleto"] = "vigente"
     fecha_revision_recomendada: Optional[date] = None
     motivo: Optional[str] = None
+
+    # Verification trace (all optional; absent on legacy documents)
+    fecha_verificacion: Optional[datetime] = None
+    verificado_por: Optional[str] = None  # Non-empty when present
+    fuente_verificacion: Optional[str] = None
+    nivel_confianza: Optional[Literal["alto", "medio", "bajo", "sin_verificar"]] = None
+    caduca_en: Optional[datetime] = None
 ```
+
+Cross-field rule: a block with any tracing field and `estado="vigente"`
+requires `fecha_verificacion`. Legacy blocks (`{estado: vigente}` only) keep
+validating unchanged; `obsoleto`/`requiere_revision` preserve their tracing
+context without a date. `oc verify` writes this trace; `oc check-vigencia`
+lists documents past the threshold (default 180 days) or with an expired
+`caduca_en`.
 
 ### RelacionMetadata
 Typed relationships between documents.

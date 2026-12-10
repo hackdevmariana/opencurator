@@ -62,6 +62,7 @@ class AppConfig(BaseModel):
 
     version: str = "1.0"
     llm: LLMConfig
+    curador: str | None = None  # default verifier slug for ``oc verify``
 
 
 def crear_config(ruta: str) -> Path:
