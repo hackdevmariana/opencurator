@@ -9,7 +9,7 @@ import hashlib
 import re
 import unicodedata
 from datetime import datetime
-from typing import List, Optional
+from typing import Final, List, Literal, Optional
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -22,6 +22,16 @@ from .revision import RevisionMetadata, VigenciaMetadata
 
 _SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 _HASH_PATTERN = r"^sha256:[a-f0-9]{64}$"
+
+#: Normative levels of a ``criterio`` document (curator-authored normative
+#: documents). Kept as a tuple so the schema, the CLI and the core share one
+#: source of truth (the ``TIPOS_RELACION`` pattern).
+NIVELES_CRITERIO: Final[tuple[str, ...]] = (
+    "preferencia",
+    "obligacion",
+    "restriccion",
+    "excepcion",
+)
 
 
 def slugificar(texto: str) -> str:
@@ -102,6 +112,12 @@ class DocumentoMetadata(BaseModel):
     conceptos: List[str] = Field(default_factory=list)
     relaciones: List[Relacion] = Field(default_factory=list)
 
+    # Criterion (curator-authored normative document: preference, obligation,
+    # restriction or exception). Only valid when ``tipo == "criterio"``.
+    nivel: Optional[Literal[*NIVELES_CRITERIO]] = None
+    ambito: Optional[str] = None
+    fecha_decision: Optional[datetime] = None
+
     # Notes
     notas: List[Nota] = Field(default_factory=list)
 
@@ -134,6 +150,13 @@ class DocumentoMetadata(BaseModel):
             )
         return v
 
+    @field_validator("ambito")
+    @classmethod
+    def validar_ambito(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            raise ValueError("'ambito' no puede estar vacío")
+        return v
+
     @model_validator(mode="after")
     def validar_estado_verificado(self):
         if self.revision.estado == "verificado":
@@ -147,6 +170,32 @@ class DocumentoMetadata(BaseModel):
                 raise ValueError(
                     "A verified document must have 'revision.aprobado_por'"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validar_campos_criterio(self):
+        if self.tipo == "criterio":
+            if self.nivel is None:
+                raise ValueError(
+                    "Un documento 'criterio' requiere 'nivel'; valores "
+                    "permitidos: " + ", ".join(NIVELES_CRITERIO)
+                )
+            return self
+
+        sobrantes = [
+            nombre
+            for nombre, valor in (
+                ("nivel", self.nivel),
+                ("ambito", self.ambito),
+                ("fecha_decision", self.fecha_decision),
+            )
+            if valor is not None
+        ]
+        if sobrantes:
+            raise ValueError(
+                "Los campos de criterio solo se permiten con tipo 'criterio': "
+                + ", ".join(sobrantes)
+            )
         return self
 
     # Helper methods

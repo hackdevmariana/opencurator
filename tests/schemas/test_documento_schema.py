@@ -433,3 +433,72 @@ def test_unknown_chapter_field_is_still_rejected():
     with pytest.raises(ValidationError) as exc:
         _minima(capitulo_padre="x")
     assert "Extra inputs are not permitted" in str(exc.value)
+
+
+# --- Requirement: criterion documents declare a normative level ------------
+
+
+def test_criterion_with_level_is_accepted():
+    doc = _minima(tipo="criterio", nivel="preferencia")
+
+    assert doc.tipo == "criterio"
+    assert doc.nivel == "preferencia"
+    assert doc.ambito is None
+    assert doc.fecha_decision is None
+
+
+def test_criterion_with_ambito_and_fecha_decision_is_accepted():
+    doc = _minima(
+        tipo="criterio",
+        nivel="obligacion",
+        ambito="personal",
+        fecha_decision=NOW,
+    )
+
+    assert doc.ambito == "personal"
+    assert doc.fecha_decision == NOW
+
+
+def test_criterion_without_nivel_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(tipo="criterio")
+    message = str(exc.value)
+    assert "nivel" in message
+    for nivel in ("preferencia", "obligacion", "restriccion", "excepcion"):
+        assert nivel in message
+
+
+def test_criterion_fields_on_another_type_are_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(tipo="fuente", nivel="obligacion")
+    assert "nivel" in str(exc.value)
+
+
+def test_criterion_ambito_on_another_type_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(tipo="fuente", ambito="personal")
+    message = str(exc.value)
+    assert "ambito" in message
+    assert "solo se permiten con tipo 'criterio'" in message
+
+
+def test_invalid_criterion_level_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(tipo="criterio", nivel="vital")
+    assert "preferencia" in str(exc.value)
+
+
+def test_empty_criterion_ambito_is_rejected():
+    with pytest.raises(ValidationError) as exc:
+        _minima(tipo="criterio", nivel="restriccion", ambito="   ")
+    assert "ambito" in str(exc.value)
+
+
+def test_existing_documents_without_criterion_fields_stay_unchanged():
+    doc = _minima()
+    datos = yaml.safe_load(doc.to_frontmatter().strip("-\n"))
+
+    assert "nivel" not in datos
+    assert "ambito" not in datos
+    assert "fecha_decision" not in datos
+

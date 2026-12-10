@@ -22,6 +22,8 @@ from core.query import (
 )
 from schemas.documento import slugificar
 
+from core.generation.criterion import listar_criterios
+
 
 def build_server(base: Path) -> FastMCP:
     """Build a FastMCP server exposing read-only query tools for ``base``."""
@@ -100,6 +102,18 @@ def build_server(base: Path) -> FastMCP:
             if contenido is None:
                 return f"Error: No existe perfil para '{entidad}'."
             return contenido
+        except Exception as exc:
+            return f"Error: {exc}"
+
+    @mcp.tool()
+    def list_criteria(nivel: str | None = None) -> str:
+        """Lista los criterios del curador. Argumento opcional: nivel (preferencia, obligacion, restriccion, excepcion)."""
+        try:
+            criterios = listar_criterios(base, nivel=nivel)
+            return "\n".join(
+                f"- {c.id} | {c.titulo} | {c.nivel} | {c.ambito or '-'} | {c.ruta_relativa}"
+                for c in criterios
+            ) or "(sin criterios)"
         except Exception as exc:
             return f"Error: {exc}"
 

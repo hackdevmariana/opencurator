@@ -1029,3 +1029,25 @@ def test_referencias_y_eliminar_fallan_sin_proyecto(tmp_path: Path):
         referencias_entrantes(tmp_path, "alfa")
     with pytest.raises(FileNotFoundError, match="oc init"):
         eliminar_documento(tmp_path, "alfa")
+
+
+def test_estadisticas_cuenta_criterios_por_nivel(proyecto: Path):
+    from core.generation.criterion import crear_criterio
+
+    crear_criterio(proyecto, "Obligación uno", "obligacion")
+    crear_criterio(proyecto, "Obligación dos", "obligacion")
+    crear_criterio(proyecto, "Preferencia uno", "preferencia")
+
+    stats = estadisticas(proyecto)
+
+    assert stats.criterios_totales == 3
+    assert stats.criterios_por_nivel == {"obligacion": 2, "preferencia": 1}
+    assert stats.por_tipo == {"criterio": 3}
+
+
+def test_estadisticas_sin_criterios_da_cero(proyecto: Path):
+    stats = estadisticas(proyecto)
+
+    assert stats.criterios_totales == 0
+    assert stats.criterios_por_nivel == {}
+

@@ -22,6 +22,7 @@ TipoDocumento = Literal[
     "argumento",
     "mapa_conceptual",
     "perfil",
+    "criterio",
 ]
 
 TipoFuenteItem = Literal[

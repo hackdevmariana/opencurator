@@ -221,3 +221,36 @@ def test_stats_muestra_relaciones_totales_y_por_tipo(runner, proyecto):
     assert "Por tipo de relación" in resultado.output
     assert "refuta" in resultado.output
     assert "apoya" in resultado.output
+
+
+def test_stats_sin_criterios_muestra_cero_y_omite_la_tabla(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Criterios: 0" in resultado.output
+    assert "Por nivel de criterio" not in resultado.output
+
+
+def test_stats_tabla_criterios_se_renderiza_ordenada_ascendente(runner, proyecto):
+    from core.generation.criterion import crear_criterio
+
+    # ``criterios_por_nivel`` is ordered count descending (restriccion first),
+    # so the rendering contract must sort by level ascending regardless of the
+    # dict order.
+    crear_criterio(proyecto, "Restricción uno", "restriccion")
+    crear_criterio(proyecto, "Restricción dos", "restriccion")
+    crear_criterio(proyecto, "Obligación uno", "obligacion")
+
+    resultado = runner.invoke(app, ["stats"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Criterios: 3" in resultado.output
+    assert "Por nivel de criterio" in resultado.output
+    assert "obligacion" in resultado.output
+    assert "restriccion" in resultado.output
+    assert resultado.output.index("obligacion") < resultado.output.index(
+        "restriccion"
+    )
+

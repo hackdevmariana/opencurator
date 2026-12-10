@@ -98,8 +98,9 @@ from core.generation.quotes import (
     renderizar_citas,
 )
 from core.generation.relations import analizar_relaciones
+from core.generation.criterion import crear_criterio
 from core.export.obsidian import exportar_obsidian
-from schemas.documento import DocumentoMetadata, slugificar
+from schemas.documento import NIVELES_CRITERIO, DocumentoMetadata, slugificar
 
 from .config import (
     CONFIG_FILENAME,
@@ -727,6 +728,36 @@ def generate_quotes(
     rich.print(
         f"[green]✓ {len(citas)} citas verificadas guardadas en "
         f"{escape(str(destino))}[/green]"
+    )
+
+
+@generate_app.command("criterion")
+@_manejar_errores
+def generate_criterion(
+    titulo: str = typer.Argument(..., help="Título del criterio"),
+    nivel: str = typer.Option(
+        ...,
+        "--nivel",
+        help="Nivel: preferencia, obligacion, restriccion o excepcion",
+    ),
+    ambito: Optional[str] = typer.Option(
+        None, "--ambito", help="Ámbito de aplicación (opcional)"
+    ),
+    descripcion: Optional[str] = typer.Option(
+        None, "--descripcion", help="Primer párrafo del criterio (opcional)"
+    ),
+) -> None:
+    """Crea un criterio en 00_inbox/ sin leer config.yaml ni usar el LLM."""
+    if nivel not in NIVELES_CRITERIO:
+        raise ValueError(
+            f"Nivel inválido: '{nivel}'. Usa: " + ", ".join(NIVELES_CRITERIO) + "."
+        )
+    destino = crear_criterio(
+        Path.cwd(), titulo, nivel, ambito=ambito, descripcion=descripcion
+    )
+    ruta_relativa = destino.relative_to(Path.cwd()).as_posix()
+    rich.print(
+        f"[green]✓ Criterio '{destino.stem}' creado en {ruta_relativa}[/green]"
     )
 
 
@@ -1779,16 +1810,29 @@ def _panel_documentos(datos: Estadisticas) -> Panel:
         if datos.relaciones_por_tipo
         else None
     )
+    criterios = (
+        _tabla_conteo(
+            "Por nivel de criterio",
+            datos.criterios_por_nivel,
+            "Nivel",
+            unidad="Criterios",
+        )
+        if datos.criterios_por_nivel
+        else None
+    )
     contenido = [
         f"Total: [bold]{datos.total}[/bold]",
         f"Notas totales: [bold]{datos.notas_totales}[/bold]",
         f"Relaciones totales: [bold]{datos.relaciones_totales}[/bold]",
+        f"Criterios: [bold]{datos.criterios_totales}[/bold]",
         _tabla_conteo("Por directorio", datos.por_directorio, "Directorio"),
         _tabla_conteo("Por estado", datos.por_estado, "Estado"),
         _tabla_conteo("Por tipo", datos.por_tipo, "Tipo"),
     ]
     if relaciones is not None:
         contenido.append(relaciones)
+    if criterios is not None:
+        contenido.append(criterios)
     return Panel(
         Group(*contenido),
         title="Documentos",

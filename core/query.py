@@ -116,6 +116,8 @@ class Estadisticas:
     notas_totales: int
     relaciones_totales: int
     relaciones_por_tipo: dict[str, int]
+    criterios_totales: int
+    criterios_por_nivel: dict[str, int]
 
 
 def rutas_documentos(base: Path) -> list[Path]:
@@ -725,6 +727,7 @@ def estadisticas(base: Path) -> Estadisticas:
     tags: Counter[str] = Counter()
     notas_totales = 0
     relaciones: Counter[str] = Counter()
+    criterios: Counter[str] = Counter()
     # listar_documentos orders by id; metrics that break ties by route order
     # need the original 00_inbox/ then 10_docs/ sequence.
     por_ruta = sorted(resumenes, key=lambda resumen: resumen.ruta_relativa)
@@ -734,6 +737,8 @@ def estadisticas(base: Path) -> Estadisticas:
         tags.update(_conteo_por_documento(doc.tags))
         notas_totales += len(doc.notas)
         relaciones.update(relacion.tipo for relacion in doc.relaciones)
+        if doc.tipo == "criterio" and doc.nivel is not None:
+            criterios[doc.nivel] += 1
 
     perfiles_dir = base / META / "perfiles"
     perfiles = (
@@ -756,5 +761,9 @@ def estadisticas(base: Path) -> Estadisticas:
         relaciones_totales=sum(relaciones.values()),
         relaciones_por_tipo=dict(
             sorted(relaciones.items(), key=lambda item: (-item[1], item[0]))
+        ),
+        criterios_totales=sum(criterios.values()),
+        criterios_por_nivel=dict(
+            sorted(criterios.items(), key=lambda item: (-item[1], item[0]))
         ),
     )
