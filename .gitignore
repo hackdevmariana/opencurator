@@ -47,3 +47,4 @@ htmlcov/
 
 # Archivos de prueba manuales (los tests formales están en tests/)
 test_fuente.py
+personal-notes

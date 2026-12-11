@@ -10,6 +10,7 @@ Spec: openspec/changes/2026-12-09-add-review-relations/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-export-obsidian/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-09-add-remove-command/specs/cli-layer/spec.md
 Spec: openspec/changes/2026-12-10-add-vigencia-tracing/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-11-add-unpack-command/specs/cli-layer/spec.md
 
 The CLI stays thin: it performs file I/O and console output, delegating all
 conversion, metadata extraction and assembly to ``core.ingestion``.
@@ -23,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -206,6 +208,70 @@ def init(ruta: str = typer.Argument(".", help="Directorio del proyecto")) -> Non
     rich.print(f"  • {CONFIG_FILENAME}")
     rich.print(
         "[dim]Siguiente paso: ejecuta [bold]oc setup[/bold] para ajustar el LLM.[/dim]"
+    )
+
+
+def _extraer_zip(archivo: Path, destino: Path) -> None:
+    """Extract ``archivo`` into ``destino`` without overwriting files.
+
+    Members are written one by one: directory entries are created with
+    ``mkdir(parents=True, exist_ok=True)`` and members whose target already
+    exists are skipped. Any member whose resolved path escapes ``destino``
+    (zip-slip) aborts with ``ValueError``.
+
+    Spec: openspec/changes/2026-12-11-add-unpack-command/specs/cli-layer/spec.md
+    """
+    destino_resuelto = destino.resolve()
+    try:
+        with zipfile.ZipFile(archivo) as comprimido:
+            for miembro in comprimido.infolist():
+                objetivo = (destino / miembro.filename).resolve()
+                if not objetivo.is_relative_to(destino_resuelto):
+                    raise ValueError(
+                        f"Entrada insegura en '{archivo.name}': "
+                        f"'{miembro.filename}'"
+                    )
+                if miembro.is_dir():
+                    objetivo.mkdir(parents=True, exist_ok=True)
+                    continue
+                if objetivo.exists():
+                    continue
+                objetivo.parent.mkdir(parents=True, exist_ok=True)
+                with comprimido.open(miembro) as origen, objetivo.open(
+                    "wb"
+                ) as salida:
+                    shutil.copyfileobj(origen, salida)
+    except (zipfile.BadZipFile, RuntimeError) as exc:
+        raise ValueError(
+            f"No se pudo descomprimir '{archivo.name}': {exc}"
+        ) from None
+
+
+@app.command("unpack")
+@_manejar_errores
+def unpack(
+    directorio: str = typer.Argument(".", help="Directorio con archivos ZIP"),
+) -> None:
+    """Descomprime todos los *.zip del directorio en el mismo sitio."""
+    base = Path(directorio)
+    if not base.is_dir():
+        raise ValueError(f"No existe el directorio '{directorio}'")
+
+    zips = sorted(
+        ruta
+        for ruta in base.iterdir()
+        if ruta.is_file() and ruta.suffix.lower() == ".zip"
+    )
+    if not zips:
+        rich.print("[yellow]No se encontraron archivos ZIP[/yellow]")
+        return
+
+    for archivo in zips:
+        _extraer_zip(archivo, base)
+
+    rich.print(
+        f"[green]✓[/green] {len(zips)} archivos ZIP descomprimidos "
+        f"en {escape(directorio)}"
     )
 
 

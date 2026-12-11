@@ -8,42 +8,54 @@ describe el flujo completo y cuándo usar cada comando.
 
 ```mermaid
 graph TD
-    A[PDF / URL / TXT] -->|oc ingest| B[00_inbox/]
+    Z[Directorio con Zips/PDFs] -->|oc unpack| A[PDF / URL / TXT]
+    A -->|oc ingest| B[00_inbox/]
     B -->|oc normalize| C[Markdown limpio]
-    C -->|oc validate| D{¿Válido?}
-    D -->|No| E[Corregir frontmatter]
-    E --> D
-    D -->|Sí| F[Documento válido]
-    F -->|oc split --from-index| G[Capítulos cap-01..cap-NN]
-    F -->|oc generate glossary| H[Glosario]
-    F -->|oc generate profile| I[Perfiles de autores/entidades]
-    F -->|oc generate quotes| J[Citas verificables]
-    F -->|oc generate criterion| K[Criterios normativos]
-    F -->|oc link| L[Enlaces tipados manuales]
-    F -->|oc detect-candidates| M[Candidatos programáticos]
-    M -->|oc analyze-relations --candidates| N[Propuestas LLM]
-    N -->|oc review-relations| L
-    F -->|oc verify| O[Vigencia con trazabilidad]
-    L -->|oc export obsidian| P[Vault Obsidian]
-    O -->|oc check-vigencia| Q[Dashboard de vencidos]
-    F -->|oc remove --cascade| R[Borrado seguro]
-    P --> S[Agente MCP consulta]
-    K --> S
-    O --> S
+    C -->|oc deduplicate| D{¿Duplicados?}
+    D -->|Sí| E[Borrado de repetidos]
+    E --> F[Validación]
+    D -->|No| F
+    F -->|oc validate| G{¿Válido?}
+    G -->|No| H[Corregir frontmatter / oc checknames]
+    H --> G
+    G -->|Sí| I[Documento válido]
+    I -->|oc rename| J[Nombres de archivo limpios]
+    J -->|oc split --from-index| K[Capítulos cap-01..cap-NN]
+    I -->|oc generate glossary| L[Glosario]
+    I -->|oc generate profile| M[Perfiles de autores/entidades]
+    I -->|oc generate quotes| N[Citas verificables]
+    I -->|oc generate criterion| O[Criterios normativos]
+    I -->|oc link| P[Enlaces tipados manuales]
+    I -->|oc detect-candidates| Q[Candidatos programáticos]
+    Q -->|oc analyze-relations --candidates| R[Propuestas LLM]
+    R -->|oc review-relations| P
+    I -->|oc verify| S[Vigencia con trazabilidad]
+    P -->|oc export obsidian| T[Vault Obsidian]
+    S -->|oc check-vigencia| U[Dashboard de vencidos]
+    I -->|oc remove --cascade| V[Borrado seguro]
+    T --> W[Agente MCP consulta]
+    O --> W
+    S --> W
+    I -->|oc review-works| X[Curación de autorías]
 ```
 
 ## Tabla de comandos
 
 | Fase | Comando | Cuándo usarlo | Salida |
 |------|---------|---------------|--------|
+| **Pre-procesamiento** | `oc unpack [dir]` | Tienes un directorio con ZIPs de fuentes | Archivos extraídos in-place |
+| **Pre-procesamiento** | `oc rename` | Limpiar nombres de archivo (tildes, mayúsculas) | Archivos renombrados |
 | **Ingesta** | `oc ingest <pdf\|url>` | Tienes una fuente nueva | Markdown en `00_inbox/` |
-| **Limpieza** | `oc normalize` | Tras ingestar, para quitar numeración de páginas y saltos raros | Markdown limpio in-place |
+| **Limpieza** | `oc normalize` | Tras ingestar, para quitar numeración de páginas | Markdown limpio in-place |
+| **Limpieza** | `oc deduplicate` | Tras ingestar varios lotes, para borrar repetidos | Archivos duplicados eliminados |
 | **Validación** | `oc validate` | Antes de cualquier otra cosa; detecta frontmatter roto | Informe de errores |
+| **Validación** | `oc checknames` | Revisar y ajustar manualmente IDs o títulos | Nombres corregidos |
 | **División** | `oc split --from-index <indice.txt>` | Documento largo con índice conocido | Carpeta `cap-01.md`..`cap-NN.md` |
 | **Curación** | `oc generate glossary` | Extraer términos clave | `_meta/glosario.md` |
 | **Curación** | `oc generate profile` | Perfiles de autores/entidades | `_meta/perfiles/<slug>.md` |
 | **Curación** | `oc generate quotes` | Citas textuales verificables | `_meta/citas/<tema>.md` |
 | **Normativo** | `oc generate criterion --nivel <n>` | Documentar preferencias/decisiones | `00_inbox/<id>.md` con `tipo: criterio` |
+| **Autorías** | `oc review-works` | Revisar y asignar autores a las obras | Autores normalizados |
 | **Grafo manual** | `oc link <a> <b> --tipo <t>` | Conoces una relación explícita | Frontmatter de `<a>` actualizado |
 | **Grafo auto** | `oc detect-candidates` | Descubrir pares relacionados | `_meta/candidates.json` |
 | **Grafo auto** | `oc analyze-relations --candidates` | Clasificar candidatos con LLM | `propuestas.json` |

@@ -114,6 +114,11 @@ Divide un documento largo en capítulos dentro de una carpeta.
 Muestra métricas del proyecto sin leer config.yaml ni usar el LLM.
 
 
+## `oc unpack`
+
+Descomprime todos los *.zip del directorio en el mismo sitio.
+
+
 ## `oc validate`
 
 Valida todos los documentos Markdown de 00_inbox/ y 10_docs/.
