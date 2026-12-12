@@ -21,9 +21,11 @@ Ideas validadas durante la hackathon del 2026-12-12. Priorizadas para v1.1 y v2.
 - [ ] Transcripción multipasada (limpieza → separación de hablantes → estructuración)
 - [ ] Traducción asistida con citas literales intactas
 - [ ] Mover `oc rename-pdfs` a `opencurator-utils` (v2)
+- [ ] OCR para PDFs escaneados en `oc rename-pdfs` (pytesseract + Pillow)
 
 ## Descartado / Fuera de scope
 
 - Copiar PDFs a directorio central: se resuelve con script bash en `scripts/organize-pdfs.sh`
+
 
 
