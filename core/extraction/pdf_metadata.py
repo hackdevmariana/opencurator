@@ -11,6 +11,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+import logging
 
 from pypdf import PdfReader
 
@@ -23,6 +24,7 @@ _CARACTERES_PELIGROSOS = re.compile(r'[<>:"/\\|?*.\x00-\x1f]')
 
 MotivoError = Literal["sin_texto", "json_invalido", "campos_vacios"]
 
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 @dataclass(frozen=True)
 class ExtraccionPdf:
