@@ -8,6 +8,7 @@ typer>=0.9.0
 markitdown[pdf]
 marker-pdf
 trafilatura
+pypdf>=4.0
 
 # Fuzzy matching for taxonomy
 rapidfuzz

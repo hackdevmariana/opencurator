@@ -16,6 +16,7 @@ dependencies = [
     "markitdown>=0.1",
     "trafilatura>=1.6",
     "urllib3>=1.26",
+    "pypdf>=4",
 ]
 
 [project.optional-dependencies]

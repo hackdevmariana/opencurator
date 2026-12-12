@@ -81,6 +81,15 @@ Elimina caracteres peligrosos, cambia espacios por guiones bajos y recorta
 Los YAML nunca se tocan y las colisiones reciben un sufijo numérico.
 
 
+## `oc rename-pdfs`
+
+Renombra PDFs a Autor__Titulo.pdf usando el LLM local.
+
+Por defecto solo muestra la tabla propuesta; --apply ejecuta los
+renombrados sin sobrescribir destinos existentes. Distinto de
+`oc rename`, que normaliza nombres sin leer el contenido.
+
+
 ## `oc review-relations`
 
 Revisa propuestas de relaciones y las convierte en enlaces curados.

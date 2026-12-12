@@ -219,7 +219,9 @@ def _extraer_zip(archivo: Path, destino: Path) -> None:
     exists are skipped. Any member whose resolved path escapes ``destino``
     (zip-slip) aborts with ``ValueError``.
 
-    Spec: openspec/changes/2026-12-11-add-unpack-command/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-11-add-unpack-command/specs/cli-layer/spec.md
+Spec: openspec/changes/2026-12-12-add-rename-pdfs/specs/cli-layer/spec.md
+
     """
     destino_resuelto = destino.resolve()
     try:
@@ -273,6 +275,82 @@ def unpack(
         f"[green]✓[/green] {len(zips)} archivos ZIP descomprimidos "
         f"en {escape(directorio)}"
     )
+
+
+@app.command("rename-pdfs")
+@_manejar_errores
+def rename_pdfs(
+    directorio: str = typer.Argument(".", help="Directorio con archivos PDF"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Ejecutar los renombrados (dry-run por defecto)"
+    ),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="Modelo de Ollama (sobrescribe config.yaml)"
+    ),
+) -> None:
+    """Renombra PDFs a Autor__Titulo.pdf usando el LLM local.
+
+    Por defecto solo muestra la tabla propuesta; --apply ejecuta los
+    renombrados sin sobrescribir destinos existentes. Distinto de
+    `oc rename`, que normaliza nombres sin leer el contenido.
+    """
+    from core.extraction.pdf_metadata import (
+        ErrorExtraccion,
+        construir_nombre_pdf,
+        extraer_metadatos_pdf,
+    )
+
+    base = Path(directorio)
+    if not base.is_dir():
+        raise ValueError(f"No existe el directorio '{directorio}'")
+
+    pdfs = sorted(
+        ruta
+        for ruta in base.iterdir()
+        if ruta.is_file() and ruta.suffix.lower() == ".pdf"
+    )
+    if not pdfs:
+        rich.print("[yellow]No se encontraron archivos PDF[/yellow]")
+        return
+
+    config = load_config()
+    if model is not None:
+        config.llm.providers[config.llm.default_provider].model = model
+    llm = crear_llm(config)
+
+    filas: List[tuple[str, str, str, bool]] = []
+    for ruta in pdfs:
+        try:
+            extraccion = extraer_metadatos_pdf(ruta, llm)
+        except ErrorExtraccion as exc:
+            estado = (
+                "⚠️ Sin texto"
+                if exc.motivo == "sin_texto"
+                else "⚠️ Revisar manualmente"
+            )
+            filas.append((ruta.name, "-", estado, False))
+            continue
+
+        propuesto = construir_nombre_pdf(extraccion.autor, extraccion.titulo)
+        destino = ruta.with_name(propuesto)
+        if propuesto == ruta.name:
+            filas.append((ruta.name, propuesto, "✓ Sin cambios", False))
+        elif destino.exists():
+            filas.append((ruta.name, propuesto, "⚠️ Destino existe", True))
+        elif apply:
+            ruta.rename(destino)
+            filas.append((ruta.name, propuesto, "✓ Renombrado", False))
+        else:
+            filas.append((ruta.name, propuesto, "⏳ Pendiente", False))
+
+    tabla = Table(title="Renombrar PDFs")
+    tabla.add_column("Original", style="yellow")
+    tabla.add_column("Propuesto", style="green")
+    tabla.add_column("Estado")
+    for original, propuesto, estado, rojo in filas:
+        estado_celda = f"[red]{estado}[/red]" if rojo else estado
+        tabla.add_row(escape(original), escape(propuesto), estado_celda)
+    rich.print(tabla)
 
 
 def _procesar_pdf(
