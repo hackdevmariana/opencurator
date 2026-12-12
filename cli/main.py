@@ -351,7 +351,8 @@ def rename_pdfs(
         estado_celda = f"[red]{estado}[/red]" if rojo else estado
         tabla.add_row(escape(original), escape(propuesto), estado_celda)
     rich.print(tabla)
-
+    if any(estado == "⏳ Pendiente" for _, _, estado, _ in filas):
+        rich.print(f"\n[yellow]Para aplicar los cambios:[/yellow] oc rename-pdfs {directorio} --apply")
 
 def _procesar_pdf(
     ruta: str, config: AppConfig, llm: Any
