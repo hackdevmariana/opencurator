@@ -379,8 +379,13 @@ def rename_pdfs(
 def _procesar_pdf(
     ruta: str, config: AppConfig, llm: Any
 ) -> tuple[DocumentoMetadata, Path, str]:
-    """Run the full PDF pipeline for one file and return (doc, destino, hash)."""
-    cuerpo, crudo = convertir_pdf(ruta)
+    """Run the full PDF pipeline for one file and return (doc, destino, hash).
+
+    ``convertir_pdf`` builds its error messages with ``ruta.name``, so it
+    receives a ``Path``; passing a plain string raised
+    ``'str' object has no attribute 'name'`` on conversion failures.
+    """
+    cuerpo, crudo = convertir_pdf(Path(ruta))
     hash_crudo = guardar_crudo(crudo, RAW)
     metadatos = extraer_metadatos(crudo, "pdf", llm)
 

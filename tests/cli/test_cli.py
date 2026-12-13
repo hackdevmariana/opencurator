@@ -607,3 +607,55 @@ def test_ingest_pdf_fallo_archivo_unico_no_mueve_nada(runner, proyecto, monkeypa
     assert "Traceback" not in resultado.output
     assert origen.exists()
     assert not (proyecto / "raw" / "failed").exists()
+
+
+def test_ingest_pdf_lote_muestra_el_error_real_y_cuarentena(
+    runner, proyecto, monkeypatch
+):
+    """Regression: converters construye sus mensajes con ``ruta.name``.
+
+    El CLI debe pasarle un ``Path``; con un ``str`` las ramas de error lanzaban
+    ``'str' object has no attribute 'name'`` y enmascaraban la causa real.
+    """
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLMPorTitulo(["Lote Bueno"]))
+    lote = _copiar_pdfs(proyecto / "lote", "malo.pdf", "bueno.pdf")
+
+    def _convertir(ruta):
+        if Path(ruta).name == "malo.pdf":
+            raise ValueError(f"Error interno al convertir '{ruta.name}': PdfReadError")
+        return convertir_pdf(ruta)
+
+    monkeypatch.setattr("cli.main.convertir_pdf", _convertir)
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(lote)])
+
+    assert resultado.exit_code == 1
+    assert "Falló malo.pdf" in resultado.output
+    assert "Error interno al convertir 'malo.pdf': PdfReadError" in resultado.output
+    assert "has no attribute" not in resultado.output
+    assert (proyecto / "raw" / "failed" / "malo.pdf").exists()
+    assert (proyecto / "00_inbox" / "lote-bueno.md").exists()
+
+
+def test_ingest_pdf_archivo_unico_muestra_error_real_sin_traceback(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLM())
+    origen = proyecto / "roto.pdf"
+    origen.write_bytes(FIXTURE_PDF.read_bytes())
+
+    def _convertir(ruta):
+        raise ValueError(f"El PDF '{ruta.name}' excede el límite de caracteres.")
+
+    monkeypatch.setattr("cli.main.convertir_pdf", _convertir)
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(origen)])
+
+    assert resultado.exit_code == 2
+    assert "El PDF 'roto.pdf' excede el límite de caracteres." in resultado.output
+    assert "has no attribute" not in resultado.output
+    assert "Traceback" not in resultado.output
+    assert origen.exists()
+    assert not (proyecto / "raw" / "failed").exists()

@@ -15,6 +15,9 @@
       slug vacío)
 - [x] 2.4 Tests CLI: lote con éxito; lote con fallos → `raw/failed/` + exit 1;
       ID semántico preservado; fallback al ID por LLM; archivo único intacto
+- [x] 2.5 Fix: pasar `Path` a `convertir_pdf` para que sus mensajes de error
+      (`ruta.name`) no lancen `'str' object has no attribute 'name'` ni
+      enmascaren la causa real, con tests de regresión en lote y archivo único
 
 ## 3. Verificación
 - [x] 3.1 `pytest tests/ -q` en verde
