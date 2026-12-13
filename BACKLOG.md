@@ -12,6 +12,15 @@ Ideas validadas durante la hackathon del 2026-12-12. Priorizadas para v1.1 y v2.
 - [ ] Localizadores en `oc generate quotes` (#p=, #t=, #sec=)
 - [ ] Campo `id_canonico` opcional (S-XXXXXX)
 
+## v1.1 - Mejoras de UX en rename-pdfs
+
+- [ ] `oc rename-pdfs` debe aceptar archivos individuales además de directorios
+      (caso: PDF suelto descargado de un blog)
+- [ ] Soporte para co-autoría: `entidad: "Autor A y Autor B"` con variantes
+      individuales. Caso real: Julian Adorney y Matt Palumbo escriben juntos.
+- [ ] `oc generate profile` con `--add-variantes` que no regenere el cuerpo
+      (solo toca frontmatter). Evita perder curaduría manual.
+
 ## v2 (arquitectura y features avanzadas)
 
 - [ ] Separación en 4 paquetes: `opencurator-utils`, `opencurator`, `opencurator-mcp`, `opencurator-server`
@@ -26,6 +35,7 @@ Ideas validadas durante la hackathon del 2026-12-12. Priorizadas para v1.1 y v2.
 ## Descartado / Fuera de scope
 
 - Copiar PDFs a directorio central: se resuelve con script bash en `scripts/organize-pdfs.sh`
+
 
 
 
