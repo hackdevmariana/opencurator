@@ -17,6 +17,11 @@ Lista documentos vencidos o caducados sin leer config.yaml ni usar el LLM.
 Revisa y renombra a mano los documentos del proyecto.
 
 
+## `oc dedup`
+
+Detecta PDFs duplicados por similitud de contenido en un directorio.
+
+
 ## `oc deduplicate`
 
 Detecta documentos con el mismo hash_cuerpo y elimina los repetidos.
