@@ -134,3 +134,53 @@ def test_no_escribe_nada(tmp_path):
     normalizar_autor_desde_perfiles("Mises", perfiles)
 
     assert (ruta.read_bytes(), ruta.stat().st_mtime_ns) == antes
+
+
+def test_fallback_casa_entidad_mas_larga(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "anaxagoras", {"entidad": "Anaxágoras de Clazomene"})
+
+    assert (
+        normalizar_autor_desde_perfiles("Anaxágoras", perfiles)
+        == "Anaxágoras de Clazomene"
+    )
+
+
+def test_fallback_casa_entidad_contenida_en_el_autor(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "anaxagoras", {"entidad": "Anaxágoras"})
+
+    assert (
+        normalizar_autor_desde_perfiles("Anaxágoras de Clazomene", perfiles)
+        == "Anaxágoras"
+    )
+
+
+def test_fallback_no_casa_claves_de_menos_de_cinco_caracteres(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "aristoteles", {"entidad": "Aristóteles"})
+
+    assert normalizar_autor_desde_perfiles("A", perfiles) is None
+
+
+def test_fallback_casa_apellido_dentro_de_la_entidad(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "terry-anderson", {"entidad": "Terry L. Anderson"})
+
+    assert normalizar_autor_desde_perfiles("Anderson", perfiles) == "Terry L. Anderson"
+
+
+def test_fallback_ambiguo_devuelve_none(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "james-anderson", {"entidad": "James Anderson"})
+    _escribir(perfiles, "terry-anderson", {"entidad": "Terry L. Anderson"})
+
+    assert normalizar_autor_desde_perfiles("Anderson", perfiles) is None
+
+
+def test_match_exacto_prevalece_sobre_el_fallback(tmp_path):
+    perfiles = tmp_path / "perfiles"
+    _escribir(perfiles, "a-largo", {"entidad": "Anaxágoras de Clazomene"})
+    _escribir(perfiles, "b-corto", {"entidad": "Anaxágoras"})
+
+    assert normalizar_autor_desde_perfiles("Anaxágoras", perfiles) == "Anaxágoras"

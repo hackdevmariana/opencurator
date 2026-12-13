@@ -62,24 +62,37 @@ def _texto_paginas(ruta: Path, paginas: int = PAGINAS_LEIDAS) -> str:
     except Exception:
         return ""
 
+_REGLA_AUTOR = (
+    "CRITICAL: Extract the AUTHOR who wrote the document, not the subject "
+    "discussed. If the filename suggests an author (e.g., 'Mueller - "
+    "Menger.pdf'), the author is Mueller. If unsure, return empty fields "
+    "rather than guessing."
+)
+
+
 def _construir_prompt(texto: str, nombre_archivo: str = "") -> str:
-    pista_archivo = ""
+    partes = [
+        "Eres un bibliotecario experto. Analiza el texto extraído de un PDF y "
+        "extrae el AUTOR y TÍTULO del libro o documento principal.",
+        (
+            "REGLAS CRÍTICAS:\n"
+            "1. Si el texto menciona a un autor famoso en el contexto de ser "
+            "el autor de la obra (no alguien que lo cita), ese es el autor.\n"
+            "2. Ignora autores de artículos secundarios que analizan al autor "
+            "principal.\n"
+            "3. El título debe ser el del libro/documento principal, no el de "
+            "un artículo que lo analiza.\n"
+            "4. Responde SOLO con JSON válido: {\"autor\": \"Nombre del "
+            "autor\", \"titulo\": \"Título del libro\"}\n"
+            "5. Si no estás seguro, responde con campos vacíos: "
+            "{\"autor\": \"\", \"titulo\": \"\"}"
+        ),
+        _REGLA_AUTOR,
+    ]
     if nombre_archivo:
-        # Extraer solo el nombre sin extensión
-        nombre_base = Path(nombre_archivo).stem
-        pista_archivo = f"\n\nPISTA: El nombre del archivo es '{nombre_base}'. Si menciona un autor famoso (como Schumpeter, Hayek, Mises), ese es probablemente el autor del libro, no el autor de un artículo que lo analiza."
-    
-    return (
-        "Eres un bibliotecario experto. Analiza el texto extraído de un PDF y extrae el AUTOR y TÍTULO del libro o documento principal.\n\n"
-        "REGLAS CRÍTICAS:\n"
-        "1. Si el texto menciona a un autor famoso en el contexto de ser el autor de la obra (no alguien que lo cita), ese es el autor.\n"
-        "2. Ignora autores de artículos secundarios que analizan al autor principal.\n"
-        "3. El título debe ser el del libro/documento principal, no el de un artículo que lo analiza.\n"
-        "4. Responde SOLO con JSON válido: {\"autor\": \"Nombre del autor\", \"titulo\": \"Título del libro\"}\n"
-        "5. Si no estás seguro, responde con campos vacíos: {\"autor\": \"\", \"titulo\": \"\"}\n"
-        f"{pista_archivo}\n\n"
-        f"TEXTO (primeras {PAGINAS_LEIDAS} páginas):\n{texto}"
-    )
+        partes.append(f"El nombre del fichero es '{Path(nombre_archivo).stem}'.")
+    partes.append(f"TEXTO (primeras {PAGINAS_LEIDAS} páginas):\n{texto}")
+    return "\n\n".join(partes)
 
 
 def extraer_metadatos_pdf(ruta: Path, llm: LLMProvider) -> ExtraccionPdf:

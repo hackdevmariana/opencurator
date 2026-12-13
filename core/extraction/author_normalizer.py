@@ -1,9 +1,11 @@
 """Normalización de autores a partir de los perfiles del proyecto.
 
 Solo lectura: compara el autor propuesto por el LLM contra la `entidad` y
-las `variantes` declaradas en `_meta/perfiles/*.md`.
+las `variantes` declaradas en `_meta/perfiles/*.md`. Si no hay coincidencia
+exacta aplica un fallback por subcadena sobre la `entidad` (clave contenida de
+al menos 5 caracteres), exigiendo un único candidato para evitar ambigüedad.
 
-Spec: openspec/changes/2026-12-12-add-author-normalization-rename-pdfs/specs/core-extraction/spec.md
+Spec: openspec/changes/2026-12-13-improve-rename-pdfs-accuracy/specs/core-extraction/spec.md
 """
 
 from __future__ import annotations
@@ -13,6 +15,18 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import yaml
+
+LONGITUD_MINIMA = 5
+"""Longitud mínima de la clave contenida para el fallback por subcadena."""
+
+
+def _es_candidata_por_subcadena(clave_autor: str, clave_entidad: str) -> bool:
+    """``True`` si una clave contiene a la otra con al menos 5 caracteres."""
+    if not clave_autor or not clave_entidad:
+        return False
+    if min(len(clave_autor), len(clave_entidad)) < LONGITUD_MINIMA:
+        return False
+    return clave_autor in clave_entidad or clave_entidad in clave_autor
 
 
 def _clave(texto: str) -> str:
@@ -55,9 +69,12 @@ def normalizar_autor_desde_perfiles(
     """Devuelve la entidad canónica del perfil que casa con ``autor``.
 
     Lee, en orden alfabético, los ``*.md`` directamente dentro de
-    ``perfiles_dir`` y **nunca escribe**. Devuelve ``None`` cuando no hay
-    coincidencia exacta (comparación sin tildes ni mayúsculas) o cuando el
-    directorio no existe.
+    ``perfiles_dir`` y **nunca escribe**. Primero busca una coincidencia exacta
+    (sin tildes ni mayúsculas) contra ``entidad`` o ``variantes``; si no la hay,
+    aplica un fallback por subcadena sobre ``entidad`` en ambas direcciones,
+    exigiendo que la clave contenida tenga al menos ``LONGITUD_MINIMA``
+    caracteres. Un único candidato se devuelve; varios candidatos (ambigüedad)
+    o ninguno devuelven ``None``, igual que un directorio inexistente.
     """
     if not autor or not autor.strip():
         return None
@@ -67,6 +84,7 @@ def normalizar_autor_desde_perfiles(
     if not clave_autor:
         return None
 
+    candidatos: List[str] = []
     for ruta in sorted(perfiles_dir.glob("*.md")):
         try:
             contenido = ruta.read_text(encoding="utf-8")
@@ -76,8 +94,14 @@ def normalizar_autor_desde_perfiles(
         if perfil is None:
             continue
         entidad, variantes = perfil
-        if _clave(entidad) == clave_autor:
+        clave_entidad = _clave(entidad)
+        if clave_entidad == clave_autor:
             return entidad
         if any(_clave(variante) == clave_autor for variante in variantes):
             return entidad
+        if _es_candidata_por_subcadena(clave_autor, clave_entidad):
+            candidatos.append(entidad)
+
+    if len(candidatos) == 1:
+        return candidatos[0]
     return None

@@ -207,3 +207,34 @@ def test_extraccion_completa_sobre_pdf_real(tmp_path):
 
     assert extraccion == ExtraccionPdf("Autor Real", "Título Real")
     assert "Hola mundo desde pypdf" in llm.prompts[0]
+
+
+REGLA_AUTOR_VERBATIM = (
+    "CRITICAL: Extract the AUTHOR who wrote the document, not the subject "
+    "discussed. If the filename suggests an author (e.g., 'Mueller - "
+    "Menger.pdf'), the author is Mueller. If unsure, return empty fields "
+    "rather than guessing."
+)
+
+
+def test_prompt_incluye_el_stem_del_fichero(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        pdf_metadata,
+        "_texto_paginas",
+        lambda ruta, paginas=pdf_metadata.PAGINAS_LEIDAS: "Texto del inicio",
+    )
+    ruta = tmp_path / "Mueller - Menger.pdf"
+    ruta.write_bytes(b"%PDF-1.4 contenido falso")
+    llm = FakeLLM(_json("Mueller", "Título"))
+
+    extraer_metadatos_pdf(ruta, llm)
+
+    assert "Mueller - Menger" in llm.prompts[0]
+
+
+def test_prompt_contiene_la_regla_critical_verbatim(pdf):
+    llm = FakeLLM(_json("Autor", "Título"))
+
+    extraer_metadatos_pdf(pdf, llm)
+
+    assert REGLA_AUTOR_VERBATIM in llm.prompts[0]
