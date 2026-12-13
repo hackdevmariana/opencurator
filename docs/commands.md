@@ -62,6 +62,11 @@ Crea una relación tipada explícita entre dos documentos.
 Expone el proyecto como servidor MCP por stdio.
 
 
+## `oc merge-profiles`
+
+Detecta y unifica perfiles de autor duplicados en _meta/perfiles/.
+
+
 ## `oc normalize`
 
 Limpia saltos de línea artificiales y numeración de páginas.

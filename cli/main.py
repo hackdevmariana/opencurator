@@ -1742,6 +1742,81 @@ def dedup(
     )
 
 
+@app.command("merge-profiles")
+@_manejar_errores
+def merge_profiles(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Ejecutar las fusiones (dry-run por defecto)",
+    ),
+) -> None:
+    """Detecta y unifica perfiles de autor duplicados en _meta/perfiles/."""
+    from core.generation.profile_merger import (
+        detectar_duplicados,
+        fusionar_perfiles,
+    )
+
+    if not Path(META).is_dir():
+        raise FileNotFoundError(
+            "No se encontró '_meta/'. Ejecuta 'oc init' primero."
+        )
+
+    grupos, omitidos = detectar_duplicados(Path(META) / "perfiles")
+    for nombre in omitidos:
+        rich.print(
+            f"[yellow]⚠️ No se pudo leer {escape(nombre)} (perfil omitido).[/yellow]"
+        )
+
+    if not grupos:
+        rich.print("[yellow]No se encontraron perfiles duplicados.[/yellow]")
+        return
+
+    if not apply:
+        tabla = Table(title="Perfiles duplicados")
+        tabla.add_column("Perfil A")
+        tabla.add_column("Perfil B")
+        tabla.add_column("Acción")
+        for grupo in grupos:
+            for secundaria in grupo.secundarias:
+                accion = (
+                    f"Mantener {grupo.primaria.name} · "
+                    f"Borrar {secundaria.name}"
+                )
+                tabla.add_row(
+                    escape(grupo.primaria.name),
+                    escape(secundaria.name),
+                    escape(accion),
+                )
+        rich.print(tabla)
+        rich.print(
+            "\n[yellow]Para aplicar las fusiones:[/yellow] "
+            "oc merge-profiles --apply"
+        )
+        raise typer.Exit(code=1)
+
+    fusiones = 0
+    eliminados = 0
+    for grupo in grupos:
+        fusionado = fusionar_perfiles(grupo)
+        fusionado.primaria.write_text(fusionado.contenido, encoding="utf-8")
+        for secundaria in fusionado.secundarias:
+            secundaria.unlink()
+        fusiones += 1
+        eliminados += len(fusionado.secundarias)
+        nombres = ", ".join(
+            escape(secundaria.name) for secundaria in fusionado.secundarias
+        )
+        rich.print(
+            f"[green]Perfil conservado:[/green] {escape(fusionado.primaria.name)} "
+            f"· [red]Eliminados:[/red] {nombres}"
+        )
+
+    rich.print(
+        f"Fusiones aplicadas: {fusiones} · Archivos eliminados: {eliminados}"
+    )
+
+
 @app.command("validate")
 @_manejar_errores
 def validate() -> None:
