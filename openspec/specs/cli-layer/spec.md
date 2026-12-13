@@ -206,10 +206,23 @@ merges them with the variants already declared in an existing profile
 (case-insensitive duplicates removed, existing entries win). When neither flag
 is given the profile MUST NOT gain a `variantes` field beyond the preservation
 that regeneration already performs. Both flags MAY be combined; the CLI MUST
-NOT embed the generation or merge logic. When no document mentions the entity,
-`generate profile` MUST fail with a clear, actionable error and exit code 2
-without writing an artifact. Generation logic MUST live in `core/`; the CLI
-MUST NOT embed it.
+NOT embed the generation or merge logic. `generate profile` MUST accept a
+`--force` flag (alias `--standalone`) that creates the profile without
+searching for mentions: when given, the command MUST skip the document search,
+MUST NOT call the LLM or require `config.yaml`, MUST write
+`_meta/perfiles/<slug>.md` with the agreed profile format skeleton (frontmatter
+with `entidad`, `generado` and empty `obras`, the four standard sections with
+the `_(no disponible)_` placeholder and no reference entries) and MUST report
+`Perfil creado en modo standalone (sin documentos ingeridos)` in the summary
+instead of the mention count. Project initialization MUST still be required:
+without `00_inbox/` or `10_docs/` the command fails with exit 2 suggesting `oc
+init`, and an invalid slug MUST still fail with exit 2 without writing an
+artifact. `--force` MUST combine with `--variantes` and `--auto-variantes`,
+MUST take precedence when mentions exist, and `--quick` MUST have no effect
+with it. When no document mentions the entity, `generate profile` MUST fail
+with a clear, actionable error and exit code 2 without writing an artifact
+unless `--force` is given. Generation logic MUST live in `core/`; the CLI MUST
+NOT embed it.
 
 #### Scenario: generate is listed in help
 - **WHEN** the application runs with `--help`
@@ -268,6 +281,35 @@ MUST NOT embed it.
 - **WHEN** `generate profile "Joseph Alois Schumpeter"` runs with matching
   documents and no profile exists yet
 - **THEN** the written frontmatter has no `variantes` key and the exit code is 0
+
+#### Scenario: force creates the profile without documents
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --force` runs in an
+  initialized project where no document mentions the entity
+- **THEN** `_meta/perfiles/joseph-alois-schumpeter.md` is written with the
+  profile format skeleton and empty works, the summary contains
+  `Perfil creado en modo standalone (sin documentos ingeridos)` and the exit
+  code is 0
+
+#### Scenario: force requires an initialized project
+- **WHEN** `generate profile "Mises" --force` runs without `00_inbox/` or
+  `10_docs/`
+- **THEN** a red error suggests running `oc init` and the exit code is 2
+
+#### Scenario: force does not require config
+- **WHEN** `generate profile "Mises" --force` runs in an initialized project
+  without `config.yaml`
+- **THEN** the profile is written and the exit code is 0
+
+#### Scenario: force combines with auto variantes
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --force --auto-variantes`
+  runs
+- **THEN** the frontmatter declares the automatic `variantes` and the exit code
+  is 0
+
+#### Scenario: force does not bypass slug validation
+- **WHEN** `generate profile "." --force` runs
+- **THEN** a red error states that the entity name is not valid, no file is
+  created under `_meta/perfiles/`, and the exit code is 2
 
 #### Scenario: profile fails clearly when the entity is absent
 - **WHEN** `generate profile "Entidad Inexistente"` runs and no document
