@@ -26,6 +26,8 @@ from core.generation.profile import (
     deduplicar_obras,
     extraer_obras_de_metadatos,
     generar_secciones,
+    generar_variantes_automaticas,
+    mergear_variantes,
     prompt_deduplicar_obras,
     prompt_resumen,
     renderizar_markdown,
@@ -780,3 +782,88 @@ def test_perfil_nuevo_no_inventa_variantes(tmp_path):
     frontmatter = yaml.safe_load(markdown.split("---", 2)[1])
 
     assert "variantes" not in frontmatter
+
+
+# --- variantes: generación automática y merge --------------------------------
+
+
+def test_variantes_automaticas_cubren_las_mutaciones_comunes():
+    variantes = generar_variantes_automaticas("Joseph Alois Schumpeter")
+
+    assert variantes == [
+        "Joseph A. Schumpeter",
+        "joseph a. schumpeter",
+        "Joseph Alois Schumpeter",
+        "joseph alois schumpeter",
+        "JOSEPH ALOIS SCHUMPETER",
+        "Joseph Schumpeter",
+        "Schumpeter",
+    ]
+
+
+def test_variantes_automaticas_quitan_particulas():
+    variantes = generar_variantes_automaticas("Ludwig von Mises")
+
+    assert "Ludwig Mises" in variantes
+
+
+def test_variantes_automaticas_con_un_solo_token():
+    variantes = generar_variantes_automaticas("Platón")
+
+    assert set(variantes) == {"Platón", "platón", "PLATÓN"}
+    assert len(variantes) == len(set(variantes))
+
+
+def test_variantes_automaticas_con_dos_tokens():
+    variantes = generar_variantes_automaticas("Platón Sócrates")
+
+    assert "Platón S." in variantes
+    assert "Sócrates" in variantes
+    assert "Platón" not in variantes
+
+
+def test_mergear_variantes_quita_duplicados_case_insensitive():
+    assert mergear_variantes(
+        ["Schumpeter"], ["schumpeter", "Prof. Schumpeter"]
+    ) == ["Schumpeter", "Prof. Schumpeter"]
+
+
+def test_mergear_variantes_vacio():
+    assert mergear_variantes([], []) == []
+    assert mergear_variantes(["Mises"], []) == ["Mises"]
+
+
+def test_mergear_variantes_hace_strip_y_descarta_vacios():
+    assert mergear_variantes([], [" b ", "", "a"]) == ["b", "a"]
+
+
+def test_render_fusiona_variantes_nuevas_con_existentes(tmp_path):
+    entidad = "Ludwig von Mises"
+    base = tmp_path / "_meta" / "perfiles"
+    base.mkdir(parents=True)
+    (base / f"{DocumentoMetadata.generar_id(entidad)}.md").write_text(
+        "---\nentidad: Ludwig von Mises\nvariantes:\n- Schumpeter\n---\n",
+        encoding="utf-8",
+    )
+    doc = _doc(
+        tmp_path / "00_inbox",
+        "a.md",
+        "La Acción Humana",
+        cuerpo="Mises escribió.",
+    )
+    menciones = buscar_menciones(entidad, [doc])
+    secciones, _ = generar_secciones(
+        entidad, construir_contexto(menciones), FakeLLM()
+    )
+
+    markdown = renderizar_markdown(
+        entidad,
+        secciones,
+        menciones,
+        datetime(2026, 12, 6, 10, 30, tzinfo=timezone.utc),
+        base=base,
+        variantes_nuevas=["Prof. Schumpeter", "schumpeter"],
+    )
+    frontmatter = yaml.safe_load(markdown.split("---", 2)[1])
+
+    assert frontmatter["variantes"] == ["Schumpeter", "Prof. Schumpeter"]

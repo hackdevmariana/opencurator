@@ -768,6 +768,91 @@ def _variantes_previas(base: Path, entidad: str) -> List[str]:
     ]
 
 
+def generar_variantes_automaticas(nombre: str) -> List[str]:
+    """Mutaciones comunes de un nombre de persona, sin duplicados exactos.
+
+    Aplica las reglas de la spec (nombre canónico, inicial del segundo
+    nombre, sin segundo nombre, solo apellido, minúsculas, mayúsculas,
+    minúsculas de la variante con inicial y sin partículas), deduplica de
+    forma exacta (primera ocurrencia gana) y ordena alfabéticamente con clave
+    case-insensitive.
+
+    Spec: openspec/changes/2026-12-13-add-profile-variants-flag/specs/core-generation/spec.md
+    """
+    canonico = " ".join(nombre.split())
+    if not canonico:
+        return []
+    tokens = canonico.split()
+
+    variantes: List[str] = [canonico]
+    if len(tokens) >= 2:
+        inicial = f"{tokens[0]} {tokens[1][0]}."
+        if len(tokens) > 2:
+            inicial += " " + " ".join(tokens[2:])
+        variantes.append(inicial)
+        if len(tokens) >= 3:
+            variantes.append(" ".join([tokens[0]] + tokens[2:]))
+        variantes.append(inicial.lower())
+    variantes.append(tokens[-1])
+    variantes.append(canonico.lower())
+    variantes.append(canonico.upper())
+    sin_particulas = " ".join(
+        token for token in tokens if token.lower() not in PARTICULAS
+    )
+    if sin_particulas and sin_particulas != canonico:
+        variantes.append(sin_particulas)
+
+    vistos: set[str] = set()
+    unicas: List[str] = []
+    for variante in variantes:
+        limpia = variante.strip()
+        if limpia and limpia not in vistos:
+            vistos.add(limpia)
+            unicas.append(limpia)
+    return sorted(unicas, key=str.casefold)
+
+
+def mergear_variantes(
+    existentes: List[str], nuevas: List[str]
+) -> List[str]:
+    """Une variantes ganando las existentes (dedup case-insensitive).
+
+    Hace ``strip``, descarta entradas vacías o que no sean strings. Una
+    entrada de ``nuevas`` se descarta si su forma case-insensitive ya está en
+    el resultado; entre las ``nuevas`` solo se eliminan duplicados exactos,
+    para que las formas de case generadas automáticamente sobrevivan. Orden:
+    existentes primero, después nuevas.
+
+    Spec: openspec/changes/2026-12-13-add-profile-variants-flag/specs/core-generation/spec.md
+    """
+    resultado: List[str] = []
+    claves_existentes: set[str] = set()
+    for valor in existentes or []:
+        if not isinstance(valor, str):
+            continue
+        limpia = valor.strip()
+        if not limpia:
+            continue
+        clave = limpia.casefold()
+        if clave in claves_existentes:
+            continue
+        claves_existentes.add(clave)
+        resultado.append(limpia)
+
+    agregadas: set[str] = set()
+    for valor in nuevas or []:
+        if not isinstance(valor, str):
+            continue
+        limpia = valor.strip()
+        if not limpia:
+            continue
+        if limpia.casefold() in claves_existentes or limpia in agregadas:
+            continue
+        agregadas.add(limpia)
+        resultado.append(limpia)
+    return resultado
+
+
 def _frontmatter(
     entidad: str,
     secciones: Secciones,
@@ -798,12 +883,17 @@ def renderizar_markdown(
     menciones: List[Mencion],
     generado_en: datetime,
     base: Path = Path("_meta") / "perfiles",
+    variantes_nuevas: Optional[List[str]] = None,
 ) -> str:
     """Render the profile as Markdown, with links relative to ``base``.
 
-    A previously written profile in ``base`` keeps its ``variantes`` list.
+    A previously written profile in ``base`` keeps its ``variantes`` list;
+    ``variantes_nuevas`` are merged into it (case-insensitive dedup, existing
+    entries win). ``None`` means "only preserve what is already declared".
     """
     variantes = _variantes_previas(base, entidad)
+    if variantes_nuevas is not None:
+        variantes = mergear_variantes(variantes, variantes_nuevas)
     lineas: List[str] = [
         _frontmatter(entidad, secciones, generado_en, variantes),
         "",

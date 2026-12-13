@@ -6,6 +6,7 @@ Spec: openspec/changes/improve-profile-quality/specs/cli-layer/spec.md
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from cli.main import app
@@ -245,3 +246,281 @@ def test_generate_profile_incluye_obras_de_metadatos(runner, proyecto, monkeypat
     ).read_text(encoding="utf-8")
     assert "origen: metadatos" in markdown
     assert "titulo: La Acción Humana" in markdown
+
+
+# --- variantes (nombre de autor) ---------------------------------------------
+
+
+def _frontmatter(ruta: Path) -> dict:
+    contenido = ruta.read_text(encoding="utf-8")
+    return yaml.safe_load(contenido.split("---", 2)[1])
+
+
+def _perfil_schumpeter(proyecto: Path) -> Path:
+    slug = DocumentoMetadata.generar_id("Joseph Alois Schumpeter")
+    return proyecto / "_meta" / "perfiles" / f"{slug}.md"
+
+
+def _montar_schumpeter(runner, proyecto, monkeypatch) -> None:
+    _init(runner)
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Capitalismo",
+        cuerpo="Joseph Alois Schumpeter analizó el capitalismo.",
+    )
+    _parchear_llm(monkeypatch, FakeLLM())
+
+
+def test_generate_profile_guarda_variantes_manuales(runner, proyecto, monkeypatch):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+
+    resultado = runner.invoke(
+        app,
+        [
+            "generate",
+            "profile",
+            "Joseph Alois Schumpeter",
+            "--variantes",
+            "Joseph A. Schumpeter,Schumpeter",
+        ],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert _frontmatter(_perfil_schumpeter(proyecto))["variantes"] == [
+        "Joseph A. Schumpeter",
+        "Schumpeter",
+    ]
+
+
+def test_generate_profile_genera_variantes_automaticas(
+    runner, proyecto, monkeypatch
+):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+
+    resultado = runner.invoke(
+        app,
+        ["generate", "profile", "Joseph Alois Schumpeter", "--auto-variantes"],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert _frontmatter(_perfil_schumpeter(proyecto))["variantes"] == [
+        "Joseph A. Schumpeter",
+        "joseph a. schumpeter",
+        "Joseph Alois Schumpeter",
+        "joseph alois schumpeter",
+        "JOSEPH ALOIS SCHUMPETER",
+        "Joseph Schumpeter",
+        "Schumpeter",
+    ]
+
+
+def test_generate_profile_combina_ambos_flags(runner, proyecto, monkeypatch):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+
+    resultado = runner.invoke(
+        app,
+        [
+            "generate",
+            "profile",
+            "Joseph Alois Schumpeter",
+            "--auto-variantes",
+            "--variantes",
+            "Prof. Schumpeter",
+        ],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    variantes = _frontmatter(_perfil_schumpeter(proyecto))["variantes"]
+    assert set(variantes) >= {
+        "Joseph A. Schumpeter",
+        "Joseph Schumpeter",
+        "Schumpeter",
+        "Prof. Schumpeter",
+    }
+    assert len(variantes) == len(set(variantes))
+
+
+def test_generate_profile_sin_flags_no_declara_variantes(
+    runner, proyecto, monkeypatch
+):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Joseph Alois Schumpeter"]
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "variantes" not in _frontmatter(_perfil_schumpeter(proyecto))
+
+
+def test_generate_profile_sin_flags_preserva_variantes_existentes(
+    runner, proyecto, monkeypatch
+):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+    destino = _perfil_schumpeter(proyecto)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(
+        "---\nentidad: Joseph Alois Schumpeter\nvariantes:\n- Schumpeter\n---\n\n"
+        "# Perfil: Joseph Alois Schumpeter\n",
+        encoding="utf-8",
+    )
+
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Joseph Alois Schumpeter"]
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert _frontmatter(destino)["variantes"] == ["Schumpeter"]
+
+
+def test_generate_profile_variantes_vacias_no_toca_el_campo(
+    runner, proyecto, monkeypatch
+):
+    _montar_schumpeter(runner, proyecto, monkeypatch)
+
+    resultado = runner.invoke(
+        app,
+        ["generate", "profile", "Joseph Alois Schumpeter", "--variantes", " , "],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "variantes" not in _frontmatter(_perfil_schumpeter(proyecto))
+
+
+def test_force_crea_perfil_sin_documentos(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(
+        app,
+        ["generate", "profile", "Joseph Alois Schumpeter", "--force"],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (
+        "Perfil creado en modo standalone (sin documentos ingeridos)"
+        in resultado.output
+    )
+    destino = _perfil_schumpeter(proyecto)
+    assert destino.exists()
+    frontmatter = _frontmatter(destino)
+    assert frontmatter["entidad"] == "Joseph Alois Schumpeter"
+    assert frontmatter["obras"] == []
+    markdown = destino.read_text(encoding="utf-8")
+    assert "# Perfil: Joseph Alois Schumpeter" in markdown
+    assert "## Resumen" in markdown
+    assert "## Ideas clave / Contribuciones" in markdown
+    assert "## Obras mencionadas" in markdown
+    assert "## Referencias" in markdown
+    assert markdown.count("_(no disponible)_") == 3
+
+
+def test_force_con_auto_variantes_genera_variantes(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(
+        app,
+        [
+            "generate",
+            "profile",
+            "Joseph Alois Schumpeter",
+            "--force",
+            "--auto-variantes",
+        ],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert _frontmatter(_perfil_schumpeter(proyecto))["variantes"] == [
+        "Joseph A. Schumpeter",
+        "joseph a. schumpeter",
+        "Joseph Alois Schumpeter",
+        "joseph alois schumpeter",
+        "JOSEPH ALOIS SCHUMPETER",
+        "Joseph Schumpeter",
+        "Schumpeter",
+    ]
+
+
+def test_force_sin_init_exit_2(runner, proyecto):
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Mises", "--standalone"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "init" in resultado.output
+    assert "Traceback" not in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_force_sin_config_exit_0(runner, proyecto):
+    _init(runner)
+    (proyecto / "config.yaml").unlink()
+
+    resultado = runner.invoke(app, ["generate", "profile", "Mises", "--force"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (proyecto / "_meta" / "perfiles" / "mises.md").exists()
+
+
+def test_sin_force_perfil_sin_documentos_exit_2(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(app, ["generate", "profile", "Mises"])
+
+    assert resultado.exit_code == 2
+    assert "No se encontró 'Mises'" in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_force_gana_sobre_menciones_existentes(runner, proyecto, monkeypatch):
+    _init(runner)
+    _escribir_doc(
+        proyecto / "00_inbox",
+        "Capitalismo",
+        cuerpo="Joseph Alois Schumpeter analizó el capitalismo.",
+    )
+    llm = FakeLLM()
+    _parchear_llm(monkeypatch, llm)
+
+    resultado = runner.invoke(
+        app,
+        ["generate", "profile", "Joseph Alois Schumpeter", "--force"],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert llm.llamadas == 0
+    assert "menciones en" not in resultado.output
+    markdown = _perfil_schumpeter(proyecto).read_text(encoding="utf-8")
+    assert "_(no disponible)_" in markdown
+
+
+def test_force_slug_invalido_exit_2(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(app, ["generate", "profile", ".", "--force"])
+
+    assert resultado.exit_code == 2
+    assert "no válido" in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_force_preserva_variantes_existentes(runner, proyecto):
+    _init(runner)
+    destino = proyecto / "_meta" / "perfiles" / "mises.md"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(
+        "---\n"
+        "entidad: Mises\n"
+        "generado: 2026-01-01T00:00:00Z\n"
+        "obras: []\n"
+        "variantes:\n"
+        "- Ludwig von Mises\n"
+        "---\n"
+        "\n"
+        "# Perfil: Mises\n",
+        encoding="utf-8",
+    )
+
+    resultado = runner.invoke(app, ["generate", "profile", "Mises", "--force"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert _frontmatter(destino)["variantes"] == ["Ludwig von Mises"]

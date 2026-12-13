@@ -489,3 +489,121 @@ def test_cli_import_emits_no_urllib3_warning():
     salida = resultado.stdout + resultado.stderr
     assert "SOCKS" not in salida
     assert "DependencyWarning" not in salida
+
+
+# --- ingest pdf (múltiples rutas y cuarentena) ------------------------------
+
+
+def test_ingest_pdf_multiple_paths_processes_all(runner, proyecto, monkeypatch):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLMPorTitulo(["Ruta Alpha", "Ruta Beta"]))
+    uno = _copiar_pdfs(proyecto / "entrada", "alpha.pdf") / "alpha.pdf"
+    dos = _copiar_pdfs(proyecto / "otra", "beta.pdf") / "beta.pdf"
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(uno), str(dos)])
+
+    assert resultado.exit_code == 0, resultado.output
+    documentos = sorted((proyecto / "00_inbox").glob("*.md"))
+    assert [d.stem for d in documentos] == ["ruta-alpha", "ruta-beta"]
+    assert "Ingeridos: 2" in resultado.output
+    assert "Con errores: 0" in resultado.output
+
+
+def test_ingest_pdf_fallo_se_cuarentena_y_el_lote_continua(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLMPorTitulo(["Lote Beta"]))
+    lote = _copiar_pdfs(proyecto / "lote", "alpha.pdf", "beta.pdf")
+
+    from core.ingestion.converters import convertir_pdf as convertir_pdf_real
+
+    def _convertir(ruta: str):
+        if Path(ruta).name == "alpha.pdf":
+            raise ValueError("PDF corrupto: alpha.pdf")
+        return convertir_pdf_real(ruta)
+
+    monkeypatch.setattr("cli.main.convertir_pdf", _convertir)
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(lote)])
+
+    assert resultado.exit_code == 1
+    assert "Falló alpha.pdf" in resultado.output
+    assert "PDF corrupto" in resultado.output
+    assert "1 archivos movidos a raw/failed/ para revisión manual." in resultado.output
+    cuarentenado = proyecto / "raw" / "failed" / "alpha.pdf"
+    assert cuarentenado.exists()
+    assert cuarentenado.read_bytes() == FIXTURE_PDF.read_bytes()
+    assert not (lote / "alpha.pdf").exists()
+    assert (lote / "beta.pdf").exists()
+    assert (proyecto / "00_inbox" / "lote-beta.md").exists()
+
+
+def test_ingest_pdf_cuarentena_no_sobrescribe_con_sufijo(
+    runner, proyecto, monkeypatch
+):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLM())
+    previo = proyecto / "raw" / "failed" / "alpha.pdf"
+    previo.parent.mkdir(parents=True, exist_ok=True)
+    previo.write_bytes(b"contenido previo")
+
+    def _convertir(ruta: str):
+        raise ValueError("PDF corrupto")
+
+    monkeypatch.setattr("cli.main.convertir_pdf", _convertir)
+    lote = _copiar_pdfs(proyecto / "lote", "alpha.pdf")
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(lote)])
+
+    assert resultado.exit_code == 1
+    assert previo.read_bytes() == b"contenido previo"
+    nuevo = proyecto / "raw" / "failed" / "alpha-1.pdf"
+    assert nuevo.exists()
+    assert nuevo.read_bytes() == FIXTURE_PDF.read_bytes()
+
+
+def test_ingest_pdf_id_semantico_prioriza_el_nombre(runner, proyecto, monkeypatch):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLMPorTitulo(["Otro Título Distinto"]))
+    origen = proyecto / "Autor__Titulo.pdf"
+    origen.write_bytes(FIXTURE_PDF.read_bytes())
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(origen)])
+
+    assert resultado.exit_code == 0, resultado.output
+    destino = proyecto / "00_inbox" / "autor-titulo.md"
+    assert destino.exists()
+    frontmatter = destino.read_text(encoding="utf-8").split("---", 2)[1]
+    assert "id: autor-titulo" in frontmatter
+    assert "titulo: Otro Título Distinto" in frontmatter
+
+
+def test_ingest_pdf_sin_separador_usa_el_id_del_llm(runner, proyecto, monkeypatch):
+    _init(runner)
+    _parchear_llm(monkeypatch, FakeLLM())
+    origen = proyecto / "informe.pdf"
+    origen.write_bytes(FIXTURE_PDF.read_bytes())
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(origen)])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (
+        proyecto / "00_inbox" / "la-escuela-de-salamanca.md"
+    ).exists()
+
+
+def test_ingest_pdf_fallo_archivo_unico_no_mueve_nada(runner, proyecto, monkeypatch):
+    _init(runner)
+    _parchear_llm(
+        monkeypatch, FakeLLM(respuesta="esto no es JSON")
+    )
+    origen = proyecto / "roto.pdf"
+    origen.write_bytes(FIXTURE_PDF.read_bytes())
+
+    resultado = runner.invoke(app, ["ingest", "pdf", str(origen)])
+
+    assert resultado.exit_code == 2
+    assert "Traceback" not in resultado.output
+    assert origen.exists()
+    assert not (proyecto / "raw" / "failed").exists()

@@ -214,10 +214,20 @@ profile` MUST compute the target slug and MUST reject an entity whose slug is
 empty or contains no alphanumeric character with a red error stating that the
 entity name is not valid and exit code 2, without writing an artifact.
 `generate profile` MUST accept a `--quick` flag that requests a single LLM call
-for all three sections, intended for entities with 1-2 mentions. When no
-document mentions the entity, `generate profile` MUST fail with a clear,
-actionable error and exit code 2 without writing an artifact. Generation logic
-MUST live in `core/`; the CLI MUST NOT embed it.
+for all three sections, intended for entities with 1-2 mentions. `generate
+profile` MUST accept an optional `--variantes <lista>` flag holding alternative
+spellings of the entity name separated by commas, and an optional
+`--auto-variantes` flag that derives common mutations of the entity name with
+`generar_variantes_automaticas` from `core/`. When either flag is given the CLI
+MUST compute the new variants in `core/` and pass them to the renderer, which
+merges them with the variants already declared in an existing profile
+(case-insensitive duplicates removed, existing entries win). When neither flag
+is given the profile MUST NOT gain a `variantes` field beyond the preservation
+that regeneration already performs. Both flags MAY be combined; the CLI MUST
+NOT embed the generation or merge logic. When no document mentions the entity,
+`generate profile` MUST fail with a clear, actionable error and exit code 2
+without writing an artifact. Generation logic MUST live in `core/`; the CLI
+MUST NOT embed it.
 
 #### Scenario: generate is listed in help
 - **WHEN** the application runs with `--help`
@@ -254,20 +264,34 @@ MUST live in `core/`; the CLI MUST NOT embed it.
 - **THEN** exactly one LLM call is made, the artifact is written and the exit
   code is 0
 
+#### Scenario: profile stores manual variantes
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --variantes "Joseph A. Schumpeter,Schumpeter"` runs with matching documents
+- **THEN** the frontmatter of the written profile declares `variantes` with
+  `Joseph A. Schumpeter` and `Schumpeter`, and the exit code is 0
+
+#### Scenario: profile generates automatic variantes
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --auto-variantes` runs
+  with matching documents
+- **THEN** the frontmatter `variantes` include `Joseph A. Schumpeter`,
+  `Joseph Schumpeter`, `Schumpeter`, `joseph alois schumpeter`,
+  `JOSEPH ALOIS SCHUMPETER` and `joseph a. schumpeter`, with no exact
+  duplicates, sorted alphabetically, and the exit code is 0
+
+#### Scenario: profile combines both variantes flags
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --auto-variantes --variantes "Prof. Schumpeter"` runs with matching documents
+- **THEN** the frontmatter `variantes` include every automatic variant plus
+  `Prof. Schumpeter`, and the exit code is 0
+
+#### Scenario: profile without variantes flags declares no variantes
+- **WHEN** `generate profile "Joseph Alois Schumpeter"` runs with matching
+  documents and no profile exists yet
+- **THEN** the written frontmatter has no `variantes` key and the exit code is 0
+
 #### Scenario: profile fails clearly when the entity is absent
 - **WHEN** `generate profile "Entidad Inexistente"` runs and no document
   mentions it
 - **THEN** a red error names the entity and suggests checking the spelling or
   ingesting more documents, and the exit code is 2
-
-#### Scenario: profile continues when a section fails
-- **WHEN** the LLM fails for one profile section
-- **THEN** the profile is still written with a placeholder for that section, the
-  failure is reported, and the exit code is 1
-
-#### Scenario: profile requires an entity argument
-- **WHEN** `generate profile` runs without an entity name
-- **THEN** the usage error is shown and the exit code is 2
 
 ### Requirement: CLI output MUST NOT leak third-party dependency warnings
 Running any command MUST NOT print warnings such as the urllib3

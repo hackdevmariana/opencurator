@@ -58,6 +58,7 @@ from core.ingestion.assembler import (
 )
 from core.ingestion.converters import convertir_pdf, convertir_url
 from core.ingestion.metadata import extraer_metadatos
+from core.ingestion.naming import sugerir_id_desde_nombre
 from core.generation.glossary import (
     PLACEHOLDER,
     agrupar_conceptos,
@@ -92,10 +93,14 @@ from core.query import (
     vigencia_caducada,
 )
 from core.generation.profile import (
+    SECCIONES,
+    Secciones,
     buscar_menciones,
     construir_contexto as construir_contexto_perfil,
     extraer_obras_de_metadatos,
     generar_secciones,
+    generar_variantes_automaticas,
+    mergear_variantes,
     renderizar_markdown as renderizar_perfil,
 )
 from core.generation.quotes import (
@@ -393,6 +398,9 @@ def _procesar_pdf(
         procesamiento={"herramienta": "markitdown", "fecha_conversion": ahora},
         generacion=_generacion(config, ahora),
     )
+    sugerido = sugerir_id_desde_nombre(Path(ruta))
+    if sugerido:
+        doc = doc.model_copy(update={"id": sugerido})
     destino = _escribir_documento(doc, cuerpo)
     return doc, destino, hash_crudo
 
@@ -429,15 +437,19 @@ def _ejecutar_lote(
     config: AppConfig,
     llm: Any,
     titulo: str,
+    al_fallar: Optional[Callable[[str, Exception], bool]] = None,
 ) -> None:
     """Process ``(etiqueta, valor)`` pairs, rendering progress and a final table.
 
     One element failing does not abort the batch: the error is shown in its row
-    and the command exits with code 1 if anything failed.
+    and the command exits with code 1 if anything failed. ``al_fallar`` is an
+    optional hook invoked with ``(valor, excepción)``; returning ``True`` means
+    the asset was quarantined and is counted in the closing summary.
     """
     resultados: List[tuple] = []
     ingestados = 0
     con_errores = 0
+    cuarentenados = 0
 
     for etiqueta, valor in pares:
         rich.print(f"[dim]• Procesando {etiqueta}…[/dim]")
@@ -447,6 +459,8 @@ def _ejecutar_lote(
             con_errores += 1
             mensaje = " ".join(str(exc).split())
             resultados.append((etiqueta, "-", "-", f"[red]error[/red]: {mensaje}"))
+            if al_fallar is not None and al_fallar(valor, exc):
+                cuarentenados += 1
         else:
             ingestados += 1
             resultados.append(
@@ -464,9 +478,50 @@ def _ejecutar_lote(
     rich.print(
         f"Ingeridos: [bold]{ingestados}[/bold] · Con errores: [bold]{con_errores}[/bold]"
     )
+    if cuarentenados:
+        rich.print(
+            f"[yellow]{cuarentenados} archivos movidos a raw/failed/ "
+            "para revisión manual.[/yellow]"
+        )
 
     if con_errores:
         raise typer.Exit(code=1)
+
+
+def _destino_cuarentena(nombre: str) -> Path:
+    """Free path under ``raw/failed/`` for ``nombre`` (numeric suffix on clash)."""
+    base = Path(RAW) / "failed"
+    destino = base / nombre
+    if not destino.exists():
+        return destino
+    tallo = Path(nombre).stem
+    sufijo = Path(nombre).suffix
+    contador = 1
+    while (base / f"{tallo}-{contador}{sufijo}").exists():
+        contador += 1
+    return base / f"{tallo}-{contador}{sufijo}"
+
+
+def _cuarentenar_pdf(valor: str, exc: Exception) -> bool:
+    """Warn about a failed PDF and move the original to ``raw/failed/``.
+
+    Spec: openspec/changes/2026-12-13-fix-ingest-batch-and-quarantine/specs/cli-layer/spec.md
+    """
+    ruta = Path(valor)
+    mensaje = " ".join(str(exc).split())
+    rich.print(f"[yellow]⚠️ Falló {ruta.name}: {mensaje}[/yellow]")
+    if not ruta.is_file():
+        return False
+    destino = _destino_cuarentena(ruta.name)
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(ruta), str(destino))
+    except OSError as error:
+        rich.print(
+            f"[yellow]No se pudo mover {ruta.name} a la cuarentena: {error}[/yellow]"
+        )
+        return False
+    return True
 
 
 def _urls_desde_txt(ruta: Path) -> List[str]:
@@ -482,32 +537,40 @@ def _urls_desde_txt(ruta: Path) -> List[str]:
 @ingest_app.command("pdf")
 @_manejar_errores
 def ingest_pdf(
-    ruta: str = typer.Argument(..., help="Archivo PDF o directorio con PDFs")
+    rutas: List[Path] = typer.Argument(
+        ..., help="Archivos PDF o directorios con PDFs"
+    )
 ) -> None:
     """Convierte PDF(s), extrae metadatos y guarda los documentos en 00_inbox/."""
-    archivo = Path(ruta)
-
-    if not archivo.is_dir():
+    if len(rutas) == 1 and not rutas[0].is_dir():
+        archivo = rutas[0]
         if not archivo.is_file():
-            raise FileNotFoundError(f"No existe el archivo: {ruta}")
+            raise FileNotFoundError(f"No existe el archivo: {archivo}")
         config = load_config()
         llm = crear_llm(config)
-        doc, destino, hash_crudo = _procesar_pdf(ruta, config, llm)
+        doc, destino, hash_crudo = _procesar_pdf(str(archivo), config, llm)
         _mostrar_resumen(doc, destino, hash_crudo)
         return
 
-    pdfs = sorted(archivo.glob("*.pdf"))
-    if not pdfs:
-        raise ValueError(f"No se encontraron archivos .pdf en '{ruta}'")
+    archivos: List[Path] = []
+    for ruta in rutas:
+        if ruta.is_dir():
+            archivos.extend(sorted(ruta.glob("*.pdf")))
+        else:
+            archivos.append(ruta)
+    if not archivos:
+        encontrados = ", ".join(str(ruta) for ruta in rutas)
+        raise ValueError(f"No se encontraron archivos .pdf en: {encontrados}")
 
     config = load_config()
     llm = crear_llm(config)
     _ejecutar_lote(
-        [(pdf.name, str(pdf)) for pdf in pdfs],
+        [(archivo.name, str(archivo)) for archivo in archivos],
         _procesar_pdf,
         config,
         llm,
         titulo="Ingesta por lote",
+        al_fallar=_cuarentenar_pdf,
     )
 
 
@@ -710,6 +773,26 @@ def generate_glossary(
         raise typer.Exit(code=1)
 
 
+def _variantes_desde_flags(
+    nombre_entidad: str, variantes: Optional[str], auto_variantes: bool
+) -> Optional[List[str]]:
+    """Variantes nuevas pedidas por flags; ``None`` si no se pasó ninguno.
+
+    Spec: openspec/changes/2026-12-13-add-force-flag-to-generate-profile/specs/cli-layer/spec.md
+    """
+    manuales = [
+        parte.strip() for parte in (variantes or "").split(",") if parte.strip()
+    ]
+    automaticas = (
+        generar_variantes_automaticas(nombre_entidad) if auto_variantes else []
+    )
+    if automaticas and manuales:
+        return mergear_variantes(automaticas, manuales)
+    if automaticas or manuales:
+        return automaticas or manuales
+    return None
+
+
 @generate_app.command("profile")
 @_manejar_errores
 def generate_profile(
@@ -719,11 +802,57 @@ def generate_profile(
         "--quick",
         help="Una sola llamada al LLM (para entidades con 1-2 menciones)",
     ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "--standalone",
+        help=(
+            "Crea el esqueleto del perfil sin buscar menciones ni llamar al LLM "
+            "(útil antes de ingerir los documentos)"
+        ),
+    ),
+    variantes: Optional[str] = typer.Option(
+        None,
+        "--variantes",
+        help="Variantes del nombre separadas por comas (se mergean con las existentes)",
+    ),
+    auto_variantes: bool = typer.Option(
+        False,
+        "--auto-variantes",
+        help="Genera variantes automáticas del nombre (iniciales, apellido, case)",
+    ),
 ) -> None:
     """Genera _meta/perfiles/<slug>.md con las menciones de una entidad."""
     slug = DocumentoMetadata.generar_id(nombre_entidad)
     if not slug or not any(caracter.isalnum() for caracter in slug):
         raise ValueError(f"Nombre de entidad no válido: '{nombre_entidad}'.")
+
+    if force:
+        # Solo valida que el proyecto exista; no busca menciones ni usa el LLM.
+        _documentos_del_proyecto()
+        secciones: Secciones = {clave: None for clave in SECCIONES}
+        destino = Path(META) / "perfiles" / f"{slug}.md"
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        generado_en = datetime.now(timezone.utc)
+        destino.write_text(
+            renderizar_perfil(
+                nombre_entidad,
+                secciones,
+                [],
+                generado_en,
+                base=destino.parent,
+                variantes_nuevas=_variantes_desde_flags(
+                    nombre_entidad, variantes, auto_variantes
+                ),
+            ),
+            encoding="utf-8",
+        )
+        rich.print(
+            f"Perfil: [bold]{escape(nombre_entidad)}[/bold] · "
+            "Perfil creado en modo standalone (sin documentos ingeridos) · "
+            f"{destino}"
+        )
+        return
 
     documentos = _documentos_del_proyecto()
 
@@ -786,12 +915,19 @@ def generate_profile(
             documentos=[doc for doc, _ in parseados],
         )
 
+    variantes_nuevas = _variantes_desde_flags(nombre_entidad, variantes, auto_variantes)
+
     destino = Path(META) / "perfiles" / f"{slug}.md"
     destino.parent.mkdir(parents=True, exist_ok=True)
     generado_en = datetime.now(timezone.utc)
     destino.write_text(
         renderizar_perfil(
-            nombre_entidad, secciones, menciones, generado_en, base=destino.parent
+            nombre_entidad,
+            secciones,
+            menciones,
+            generado_en,
+            base=destino.parent,
+            variantes_nuevas=variantes_nuevas,
         ),
         encoding="utf-8",
     )
