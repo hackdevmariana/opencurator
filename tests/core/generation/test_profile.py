@@ -746,3 +746,37 @@ def test_obra_llm_de_documento_sin_autor_se_conserva(tmp_path):
 
     assert [obra["titulo"] for obra in secciones["obras"]] == ["La Acción Humana"]
     assert fallos == []
+
+
+# --- variantes (normalización de autores) -----------------------------------
+
+
+def test_regenerar_conserva_variantes_previas(tmp_path):
+    entidad = "Ludwig von Mises"
+    base = tmp_path / "_meta" / "perfiles"
+    base.mkdir(parents=True)
+    previo = base / f"{DocumentoMetadata.generar_id(entidad)}.md"
+    previo.write_text(
+        "---\n"
+        "entidad: Ludwig von Mises\n"
+        "generado: 2026-01-01T00:00:00Z\n"
+        "obras: []\n"
+        "variantes:\n"
+        "- L. von Mises\n"
+        "- Mises\n"
+        "---\n\n"
+        "# Perfil: Ludwig von Mises\n",
+        encoding="utf-8",
+    )
+
+    markdown = _perfil_renderizado(tmp_path)
+    frontmatter = yaml.safe_load(markdown.split("---", 2)[1])
+
+    assert frontmatter["variantes"] == ["L. von Mises", "Mises"]
+
+
+def test_perfil_nuevo_no_inventa_variantes(tmp_path):
+    markdown = _perfil_renderizado(tmp_path)
+    frontmatter = yaml.safe_load(markdown.split("---", 2)[1])
+
+    assert "variantes" not in frontmatter

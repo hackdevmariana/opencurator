@@ -294,6 +294,9 @@ def rename_pdfs(
     renombrados sin sobrescribir destinos existentes. Distinto de
     `oc rename`, que normaliza nombres sin leer el contenido.
     """
+    from core.extraction.author_normalizer import (
+        normalizar_autor_desde_perfiles,
+    )
     from core.extraction.pdf_metadata import (
         ErrorExtraccion,
         construir_nombre_pdf,
@@ -318,7 +321,9 @@ def rename_pdfs(
         config.llm.providers[config.llm.default_provider].model = model
     llm = crear_llm(config)
 
+    perfiles_dir = Path.cwd() / "_meta" / "perfiles"
     filas: List[tuple[str, str, str, bool]] = []
+    no_normalizados = 0
     for ruta in pdfs:
         try:
             extraccion = extraer_metadatos_pdf(ruta, llm)
@@ -331,7 +336,13 @@ def rename_pdfs(
             filas.append((ruta.name, "-", estado, False))
             continue
 
-        propuesto = construir_nombre_pdf(extraccion.autor, extraccion.titulo)
+        canonico = normalizar_autor_desde_perfiles(extraccion.autor, perfiles_dir)
+        if canonico is None:
+            no_normalizados += 1
+            filas.append((ruta.name, "-", "⚠️ Autor no normalizado", False))
+            continue
+
+        propuesto = construir_nombre_pdf(canonico, extraccion.titulo)
         destino = ruta.with_name(propuesto)
         if propuesto == ruta.name:
             filas.append((ruta.name, propuesto, "✓ Sin cambios", False))
@@ -351,6 +362,12 @@ def rename_pdfs(
         estado_celda = f"[red]{estado}[/red]" if rojo else estado
         tabla.add_row(escape(original), escape(propuesto), estado_celda)
     rich.print(tabla)
+    if no_normalizados:
+        rich.print(
+            f"\n[yellow]⚠️ {no_normalizados} autores no normalizados. "
+            "Crea perfiles con:[/yellow]"
+        )
+        rich.print('[yellow]  oc generate profile "Nombre del autor"[/yellow]')
     if any(estado == "⏳ Pendiente" for _, _, estado, _ in filas):
         rich.print(f"\n[yellow]Para aplicar los cambios:[/yellow] oc rename-pdfs {directorio} --apply")
 

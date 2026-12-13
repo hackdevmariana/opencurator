@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 import cli.main
 from cli.main import app
 from core.extraction import pdf_metadata
+from schemas.documento import DocumentoMetadata
 
 CONFIG = """version: "1.0"
 llm:
@@ -93,11 +95,31 @@ def _pdf(directorio: Path, nombre: str) -> Path:
     return ruta
 
 
+def _perfil(
+    directorio: Path, entidad: str, variantes: list[str] | None = None
+) -> Path:
+    """Crea ``_meta/perfiles/<slug>.md`` con la entidad (y variantes opcionales)."""
+    carpeta = directorio / "_meta" / "perfiles"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    datos: dict = {"entidad": entidad}
+    if variantes is not None:
+        datos["variantes"] = variantes
+    ruta = carpeta / f"{DocumentoMetadata.generar_id(entidad)}.md"
+    ruta.write_text(
+        "---\n"
+        + yaml.safe_dump(datos, sort_keys=False, allow_unicode=True)
+        + "---\n",
+        encoding="utf-8",
+    )
+    return ruta
+
+
 def test_dry_run_muestra_tabla_y_no_renombra(
     runner, directorio, textos, usar_llm
 ):
     _pdf(directorio, "12345.pdf")
     textos["12345.pdf"] = "inicio del libro"
+    _perfil(directorio, "Gabriel García Márquez")
     usar_llm(FakeLLM({"inicio del libro": _json("Gabriel García Márquez", "Cien años de soledad")}))
 
     resultado = runner.invoke(app, ["rename-pdfs"])
@@ -113,6 +135,7 @@ def test_dry_run_muestra_tabla_y_no_renombra(
 def test_apply_renombra_al_nombre_propuesto(runner, directorio, textos, usar_llm):
     _pdf(directorio, "12345.pdf")
     textos["12345.pdf"] = "inicio del libro"
+    _perfil(directorio, "Gabriel García Márquez")
     usar_llm(FakeLLM({"inicio del libro": _json("Gabriel García Márquez", "Cien años de soledad")}))
 
     resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
@@ -129,6 +152,7 @@ def test_ya_renombrado_muestra_sin_cambios(runner, directorio, textos, usar_llm)
     nombre = "Gabriel_Garcia_Marquez__Cien_anos_de_soledad.pdf"
     _pdf(directorio, nombre)
     textos[nombre] = "inicio del libro"
+    _perfil(directorio, "Gabriel García Márquez")
     usar_llm(FakeLLM({"inicio del libro": _json("Gabriel García Márquez", "Cien años de soledad")}))
 
     resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
@@ -145,6 +169,7 @@ def test_json_invalido_marca_revisar_manual_y_continua(
     textos["a.pdf"] = "texto bueno"
     _pdf(directorio, "b.pdf")
     textos["b.pdf"] = "texto malo"
+    _perfil(directorio, "Autor Bueno")
     usar_llm(
         FakeLLM(
             {
@@ -181,6 +206,7 @@ def test_destino_existente_no_se_sobrescribe(
     textos["origen.pdf"] = "texto"
     existente = directorio / "Autor__Titulo.pdf"
     existente.write_bytes(b"original")
+    _perfil(directorio, "Autor")
     usar_llm(FakeLLM({"texto": _json("Autor", "Título")}))
 
     resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
@@ -234,6 +260,7 @@ def test_model_sobrescribe_el_de_la_config(
 ):
     _pdf(directorio, "a.pdf")
     textos["a.pdf"] = "texto"
+    _perfil(directorio, "Autor")
     capturado: dict[str, str] = {}
 
     def _crear(config):
@@ -255,6 +282,8 @@ def test_archivos_en_orden_alfabetico(runner, directorio, textos, usar_llm):
     textos["b.pdf"] = "texto b"
     _pdf(directorio, "a.pdf")
     textos["a.pdf"] = "texto a"
+    _perfil(directorio, "Autor A")
+    _perfil(directorio, "Autor B")
     usar_llm(
         FakeLLM(
             {
@@ -268,3 +297,103 @@ def test_archivos_en_orden_alfabetico(runner, directorio, textos, usar_llm):
 
     assert resultado.exit_code == 0, resultado.output
     assert resultado.output.find("a.pdf") < resultado.output.find("b.pdf")
+
+
+def test_apply_renombra_al_nombre_canonico(runner, directorio, textos, usar_llm):
+    _pdf(directorio, "12345.pdf")
+    textos["12345.pdf"] = "obra de schumpeter"
+    _perfil(
+        directorio,
+        "Joseph Alois Schumpeter",
+        variantes=["Joseph A. Schumpeter", "Joseph Schumpeter", "Schumpeter"],
+    )
+    usar_llm(
+        FakeLLM(
+            {
+                "obra de schumpeter": _json(
+                    "Joseph A. Schumpeter",
+                    "Capitalismo, socialismo y democracia",
+                )
+            }
+        )
+    )
+
+    resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ Renombrado" in resultado.output
+    esperado = (
+        directorio
+        / "Joseph_Alois_Schumpeter__Capitalismo,_socialismo_y_democracia.pdf"
+    )
+    assert esperado.exists()
+    assert not (directorio / "12345.pdf").exists()
+
+
+def test_autor_sin_perfil_muestra_estado_y_no_renombra(
+    runner, directorio, textos, usar_llm
+):
+    _pdf(directorio, "a.pdf")
+    textos["a.pdf"] = "texto a"
+    _pdf(directorio, "b.pdf")
+    textos["b.pdf"] = "texto b"
+    _perfil(directorio, "Autor B")
+    usar_llm(
+        FakeLLM(
+            {
+                "texto a": _json("Desconocido", "Título A"),
+                "texto b": _json("Autor B", "Título B"),
+            }
+        )
+    )
+
+    resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
+
+    assert resultado.exit_code == 0, resultado.output
+    fila_a = next(
+        linea for linea in resultado.output.splitlines() if "a.pdf" in linea
+    )
+    assert "⚠️ Autor no normalizado" in fila_a
+    assert " - " in fila_a
+    assert (directorio / "a.pdf").exists()
+    assert "Desconocido__" not in resultado.output
+    assert (directorio / "Autor_B__Titulo_B.pdf").exists()
+
+
+def test_sin_directorio_de_perfiles_bloquea_todos(
+    runner, directorio, textos, usar_llm
+):
+    _pdf(directorio, "a.pdf")
+    textos["a.pdf"] = "texto"
+    usar_llm(FakeLLM({"texto": _json("Autor", "Título")}))
+
+    resultado = runner.invoke(app, ["rename-pdfs", "--apply"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "⚠️ Autor no normalizado" in resultado.output
+    assert (directorio / "a.pdf").exists()
+    assert "1 autores no normalizados. Crea perfiles con:" in resultado.output
+    assert '  oc generate profile "Nombre del autor"' in resultado.output
+
+
+def test_resumen_cuenta_autores_no_normalizados(
+    runner, directorio, textos, usar_llm
+):
+    _pdf(directorio, "a.pdf")
+    textos["a.pdf"] = "texto a"
+    _pdf(directorio, "b.pdf")
+    textos["b.pdf"] = "texto b"
+    usar_llm(
+        FakeLLM(
+            {
+                "texto a": _json("Uno", "Título A"),
+                "texto b": _json("Dos", "Título B"),
+            }
+        )
+    )
+
+    resultado = runner.invoke(app, ["rename-pdfs"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "⚠️ 2 autores no normalizados. Crea perfiles con:" in resultado.output
+    assert '  oc generate profile "Nombre del autor"' in resultado.output

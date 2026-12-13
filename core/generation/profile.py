@@ -737,10 +737,42 @@ def _render_seccion(contenido: Union[str, List[str], List[Dict[str, str]], None]
     return contenido or PLACEHOLDER
 
 
+def _variantes_previas(base: Path, entidad: str) -> List[str]:
+    """Lista ``variantes`` del perfil ya escrito en ``base``, si existe.
+
+    Spec: openspec/changes/2026-12-12-add-author-normalization-rename-pdfs/specs/core-generation/spec.md
+    """
+    ruta = base / f"{DocumentoMetadata.generar_id(entidad)}.md"
+    try:
+        contenido = ruta.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if not contenido.startswith("---"):
+        return []
+    partes = contenido.split("---", 2)
+    if len(partes) < 3:
+        return []
+    try:
+        datos = yaml.safe_load(partes[1])
+    except yaml.YAMLError:
+        return []
+    if not isinstance(datos, dict):
+        return []
+    crudas = datos.get("variantes")
+    if not isinstance(crudas, list):
+        return []
+    return [
+        variante
+        for variante in crudas
+        if isinstance(variante, str) and variante.strip()
+    ]
+
+
 def _frontmatter(
     entidad: str,
     secciones: Secciones,
     generado_en: datetime,
+    variantes: List[str],
 ) -> str:
     obras = secciones.get("obras")
     datos = {
@@ -754,6 +786,8 @@ def _frontmatter(
             for obra in (obras if isinstance(obras, list) else [])
         ],
     }
+    if variantes:
+        datos["variantes"] = list(variantes)
     cuerpo = yaml.safe_dump(datos, sort_keys=False, allow_unicode=True)
     return f"---\n{cuerpo}---"
 
@@ -765,9 +799,13 @@ def renderizar_markdown(
     generado_en: datetime,
     base: Path = Path("_meta") / "perfiles",
 ) -> str:
-    """Render the profile as Markdown, with links relative to ``base``."""
+    """Render the profile as Markdown, with links relative to ``base``.
+
+    A previously written profile in ``base`` keeps its ``variantes`` list.
+    """
+    variantes = _variantes_previas(base, entidad)
     lineas: List[str] = [
-        _frontmatter(entidad, secciones, generado_en),
+        _frontmatter(entidad, secciones, generado_en, variantes),
         "",
         f"# Perfil: {entidad}",
         "",
