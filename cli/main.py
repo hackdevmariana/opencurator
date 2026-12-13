@@ -1651,6 +1651,97 @@ def deduplicate(
     rich.print(f"Eliminados: {eliminados} archivos · Conservados: {restantes} archivos")
 
 
+@app.command("dedup")
+@_manejar_errores
+def dedup(
+    directorio: Path = typer.Argument(
+        ..., help="Directorio con los PDFs a comparar"
+    ),
+    threshold: float = typer.Option(
+        85.0,
+        "--threshold",
+        help="Porcentaje mínimo de similitud, en (0, 100]",
+    ),
+    delete: bool = typer.Option(
+        False,
+        "--delete",
+        help="Eliminar los duplicados conservando el nombre más limpio",
+    ),
+) -> None:
+    """Detecta PDFs duplicados por similitud de contenido en un directorio."""
+    from core.ingestion.dedup import detectar_duplicados, elegir_conservado
+
+    if not directorio.exists():
+        raise FileNotFoundError(f"No existe el directorio: {directorio}")
+    if not directorio.is_dir():
+        raise ValueError(f"No es un directorio: {directorio}")
+    if not 0 < threshold <= 100:
+        raise ValueError("--threshold debe ser mayor que 0 y como máximo 100.")
+
+    pdfs = [ruta for ruta in directorio.glob("*.pdf") if ruta.is_file()]
+    if not pdfs:
+        rich.print("[yellow]No se encontraron archivos PDF.[/yellow]")
+        return
+
+    grupos, omitidos = detectar_duplicados(directorio, threshold)
+    for nombre in omitidos:
+        rich.print(
+            f"[yellow]⚠️ No se pudo leer {escape(nombre)} (archivo omitido).[/yellow]"
+        )
+
+    if not grupos:
+        rich.print("[yellow]No se encontraron duplicados.[/yellow]")
+        return
+
+    if not delete:
+        tabla = Table(title="PDFs duplicados")
+        tabla.add_column("Grupo")
+        tabla.add_column("Archivo 1")
+        tabla.add_column("Archivo 2")
+        tabla.add_column("Similitud")
+        tabla.add_column("Acción recomendada")
+        for numero, grupo in enumerate(grupos, start=1):
+            conservado = elegir_conservado(list(grupo.rutas))
+            for par in grupo.pares:
+                if par.ruta_b == conservado:
+                    accion = (
+                        f"Conservar {conservado.name} · eliminar {par.ruta_a.name}"
+                    )
+                elif par.ruta_a == conservado:
+                    accion = (
+                        f"Conservar {conservado.name} · eliminar {par.ruta_b.name}"
+                    )
+                else:
+                    accion = f"Conservar {conservado.name}"
+                tabla.add_row(
+                    str(numero),
+                    escape(par.ruta_a.name),
+                    escape(par.ruta_b.name),
+                    f"{par.similitud:.0f}%",
+                    escape(accion),
+                )
+        rich.print(tabla)
+        raise typer.Exit(code=1)
+
+    eliminados = 0
+    for numero, grupo in enumerate(grupos, start=1):
+        conservado = elegir_conservado(list(grupo.rutas))
+        borrados = [ruta for ruta in grupo.rutas if ruta != conservado]
+        for ruta in borrados:
+            ruta.unlink()
+        eliminados += len(borrados)
+        nombres = ", ".join(escape(ruta.name) for ruta in borrados)
+        rich.print(
+            f"[green]Grupo {numero} conservado:[/green] "
+            f"{escape(conservado.name)} · [red]Eliminados:[/red] {nombres}"
+        )
+
+    rich.print(
+        f"Eliminados: {eliminados} archivos · "
+        f"Conservados: {len(pdfs) - eliminados} archivos"
+    )
+
+
 @app.command("validate")
 @_manejar_errores
 def validate() -> None:

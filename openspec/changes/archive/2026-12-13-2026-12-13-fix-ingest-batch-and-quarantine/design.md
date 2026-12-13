@@ -6,7 +6,8 @@ directorio se expande a `*.pdf` ordenados, se procesa con `_ejecutar_lote`
 (tabla final, exit 1 si algo falla) y un fallo no aborta el resto. El ID del
 documento lo fija `ensamblar_documento` a partir del título propuesto por el
 LLM (`generar_id(titulo)`); el `fuente.id` derivado del stem solo vive dentro
-de `fuentes`. `slugificar` normaliza `Autor__Titulo` a `autor-titulo`.
+de `fuentes`. `sugerir_id_desde_nombre` normaliza `Autor__Titulo` a
+`autor__titulo`, conservando el separador `__` entre autor y título.
 
 ## Decisions
 
@@ -29,10 +30,12 @@ de `fuentes`. `slugificar` normaliza `Autor__Titulo` a `autor-titulo`.
    movimiento posible. Se usa `shutil.move`; si el destino ya existe se añade
    sufijo numérico (`informe-1.pdf`) para no perder archivos ya cuarentenados.
 5. **ID semántico**: `sugerir_id_desde_nombre(ruta)` en `core/ingestion/naming.py`
-   (función pura, sin I/O): si `"__" in ruta.stem` devuelve
-   `DocumentoMetadata.generar_id(stem)` (minúsculas, sin tildes, separadores a
-   `-`: `Autor__Titulo.pdf` → `autor-titulo`); `None` si el slug queda vacío o
-   no hay `__`.
+   (función pura, sin I/O): si `"__" in ruta.stem` parte el stem por el ÚLTIMO
+   `__` (autor + título), normaliza cada parte (minúsculas, sin tildes,
+   puntuación fuera, espacios y `_` a `-`) y las reúne con `__` conservado
+   (`Autor__Titulo.pdf` → `autor__titulo`, `Joseph__Alois__Schumpeter__Titulo.pdf`
+   → `joseph-alois-schumpeter__titulo`); `None` si no hay `__` o alguna parte
+   queda vacía.
 6. **Integración**: en `_procesar_pdf`, tras `ensamblar_documento`, si el id
    sugerido existe se aplica con `doc.model_copy(update={"id": sugerido})`; el
    título propuesto sigue siendo el campo `titulo`, pero el `id` prioriza el

@@ -34,7 +34,7 @@ today.
 #### Scenario: semantic filename preserves the id
 - **WHEN** `ingest pdf` converts `Autor__Titulo.pdf` and the LLM proposes a
   different title
-- **THEN** the document id is `autor-titulo`, derived from the filename stem
+- **THEN** the document id is `autor__titulo`, derived from the filename stem
   instead of the proposed title, and the exit code is 0
 
 ## ADDED Requirements

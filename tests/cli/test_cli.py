@@ -572,10 +572,10 @@ def test_ingest_pdf_id_semantico_prioriza_el_nombre(runner, proyecto, monkeypatc
     resultado = runner.invoke(app, ["ingest", "pdf", str(origen)])
 
     assert resultado.exit_code == 0, resultado.output
-    destino = proyecto / "00_inbox" / "autor-titulo.md"
+    destino = proyecto / "00_inbox" / "autor__titulo.md"
     assert destino.exists()
     frontmatter = destino.read_text(encoding="utf-8").split("---", 2)[1]
-    assert "id: autor-titulo" in frontmatter
+    assert "id: autor__titulo" in frontmatter
     assert "titulo: Otro Título Distinto" in frontmatter
 
 
