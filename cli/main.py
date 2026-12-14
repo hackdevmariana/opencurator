@@ -1817,6 +1817,117 @@ def merge_profiles(
     )
 
 
+@app.command("enrich-profiles")
+@_manejar_errores
+def enrich_profiles(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Escribir las referencias actualizadas (dry-run por defecto)",
+    ),
+) -> None:
+    """Actualiza las referencias de los perfiles desde el corpus de documentos."""
+    from core.generation.enrichment import (
+        aplicar_referencias_con_cambios,
+        contar_referencias,
+    )
+    from core.generation.profile_merger import _leer_perfil
+
+    if not Path(META).is_dir():
+        raise FileNotFoundError(
+            "No se encontró '_meta/'. Ejecuta 'oc init' primero."
+        )
+
+    perfiles_dir = Path(META) / "perfiles"
+    rutas_perfil = (
+        sorted(perfiles_dir.glob("*.md")) if perfiles_dir.is_dir() else []
+    )
+    if not rutas_perfil:
+        rich.print(
+            "[yellow]No se encontraron perfiles en '_meta/perfiles/'.[/yellow]"
+        )
+        return
+
+    documentos: List[Any] = []
+    for archivo in _documentos_del_proyecto():
+        try:
+            doc = DocumentoMetadata.desde_markdown(
+                archivo.read_text(encoding="utf-8")
+            )
+        except (ValueError, ValidationError) as exc:
+            detalle = " ".join(str(exc).split())
+            rich.print(
+                f"[yellow]Omitido:[/yellow] {escape(str(archivo))} ({detalle})"
+            )
+        else:
+            documentos.append((doc, archivo))
+
+    cambios: List[tuple] = []
+    for ruta in rutas_perfil:
+        try:
+            perfil = _leer_perfil(ruta)
+            texto = ruta.read_text(encoding="utf-8")
+        except (OSError, ValueError, yaml.YAMLError):
+            rich.print(
+                f"[yellow]⚠️ No se pudo leer {escape(ruta.name)} "
+                "(perfil omitido).[/yellow]"
+            )
+            continue
+        referencias = contar_referencias(
+            perfil.entidad, perfil.variantes, documentos
+        )
+        resultado = aplicar_referencias_con_cambios(
+            texto, referencias, perfiles_dir
+        )
+        if resultado.anadidas or resultado.actualizadas:
+            cambios.append((ruta, perfil.entidad, resultado))
+
+    if not cambios:
+        rich.print(
+            "[yellow]No hay referencias por añadir o actualizar.[/yellow]"
+        )
+        return
+
+    if not apply:
+        for _, entidad, resultado in cambios:
+            partes = []
+            if resultado.anadidas == 1:
+                partes.append("se añadiría 1 referencia")
+            elif resultado.anadidas:
+                partes.append(f"se añadirían {resultado.anadidas} referencias")
+            if resultado.actualizadas == 1:
+                partes.append("se actualizaría 1 referencia existente")
+            elif resultado.actualizadas:
+                partes.append(
+                    f"se actualizarían {resultado.actualizadas} "
+                    "referencias existentes"
+                )
+            rich.print(
+                f"[yellow]Perfil {escape(entidad)}: "
+                f"{' · '.join(partes)}[/yellow]"
+            )
+        rich.print(
+            "\n[yellow]Para aplicar:[/yellow] oc enrich-profiles --apply"
+        )
+        raise typer.Exit(code=1)
+
+    total_anadidas = 0
+    total_actualizadas = 0
+    for ruta, entidad, resultado in cambios:
+        ruta.write_text(resultado.texto, encoding="utf-8")
+        total_anadidas += resultado.anadidas
+        total_actualizadas += resultado.actualizadas
+        rich.print(
+            f"[green]✓ Perfil {escape(entidad)}: "
+            f"{resultado.anadidas} añadidas · "
+            f"{resultado.actualizadas} actualizadas[/green]"
+        )
+    rich.print(
+        f"Referencias actualizadas: {len(cambios)} perfiles · "
+        f"{total_anadidas} añadidas · {total_actualizadas} actualizadas"
+    )
+
+
 @app.command("validate")
 @_manejar_errores
 def validate() -> None:

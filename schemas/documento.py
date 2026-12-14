@@ -134,12 +134,11 @@ class DocumentoMetadata(BaseModel):
 
     @field_validator("id")
     @classmethod
-    def validar_slug(cls, v: str) -> str:
-        if not re.match(_SLUG_PATTERN, v):
-            raise ValueError(
-                "ID must be a valid slug (lowercase, numbers, hyphens)"
-            )
+    def validate_slug(cls, v: str) -> str:
+        if not re.match(r'^[a-z0-9_-]+$', v):
+            raise ValueError('ID must be a valid slug (lowercase, numbers, hyphens, underscores)')
         return v
+
 
     @field_validator("hash_cuerpo")
     @classmethod
