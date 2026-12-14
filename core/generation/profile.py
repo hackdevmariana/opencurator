@@ -768,6 +768,21 @@ def _variantes_previas(base: Path, entidad: str) -> List[str]:
     ]
 
 
+HONORIFICOS = frozenset(
+    {"Jr.", "Sr.", "Dr.", "II", "III", "IV", "Esq.", "PhD", "MD"}
+)
+"""Sufijos/honoríficos que nunca deben generar una variante suelta."""
+
+_CLAVES_HONORIFICOS = frozenset(
+    honorifico.casefold().rstrip(".") for honorifico in HONORIFICOS
+)
+
+
+def _es_honorifico(token: str) -> bool:
+    """``True`` si ``token`` es un honorífico bloqueado (case-insensitive, sin punto final)."""
+    return token.strip().casefold().rstrip(".") in _CLAVES_HONORIFICOS
+
+
 def generar_variantes_automaticas(nombre: str) -> List[str]:
     """Mutaciones comunes de un nombre de persona, sin duplicados exactos.
 
@@ -775,29 +790,42 @@ def generar_variantes_automaticas(nombre: str) -> List[str]:
     nombre, sin segundo nombre, solo apellido, minúsculas, mayúsculas,
     minúsculas de la variante con inicial y sin partículas), deduplica de
     forma exacta (primera ocurrencia gana) y ordena alfabéticamente con clave
-    case-insensitive.
+    case-insensitive. Cuando el nombre termina en un honorífico
+    (:data:`HONORIFICOS`) no se genera el apellido suelto: se usa el apellido
+    compuesto (dos últimos tokens) y las variantes derivadas se calculan sin el
+    sufijo; cualquier entrada suelta que sea un honorífico se descarta.
 
-    Spec: openspec/changes/2026-12-13-add-profile-variants-flag/specs/core-generation/spec.md
+    Spec: openspec/changes/2026-12-13-filter-honorifics-in-variants/specs/core-generation/spec.md
     """
     canonico = " ".join(nombre.split())
     if not canonico:
         return []
     tokens = canonico.split()
+    sufijo = _es_honorifico(tokens[-1])
+
+    base = list(tokens[:-1]) if sufijo else list(tokens)
+    if base:
+        # La coma que precede al sufijo queda pegada al token base.
+        base[-1] = base[-1].rstrip(",")
 
     variantes: List[str] = [canonico]
-    if len(tokens) >= 2:
-        inicial = f"{tokens[0]} {tokens[1][0]}."
-        if len(tokens) > 2:
-            inicial += " " + " ".join(tokens[2:])
+    if len(base) >= 2:
+        inicial = f"{base[0]} {base[1][0]}."
+        if len(base) > 2:
+            inicial += " " + " ".join(base[2:])
         variantes.append(inicial)
-        if len(tokens) >= 3:
-            variantes.append(" ".join([tokens[0]] + tokens[2:]))
+        if len(base) >= 3:
+            variantes.append(" ".join([base[0]] + base[2:]))
         variantes.append(inicial.lower())
-    variantes.append(tokens[-1])
+    if sufijo:
+        if len(tokens) >= 3:
+            variantes.append(" ".join(tokens[-2:]))
+    else:
+        variantes.append(tokens[-1])
     variantes.append(canonico.lower())
     variantes.append(canonico.upper())
     sin_particulas = " ".join(
-        token for token in tokens if token.lower() not in PARTICULAS
+        token for token in base if token.lower() not in PARTICULAS
     )
     if sin_particulas and sin_particulas != canonico:
         variantes.append(sin_particulas)
@@ -806,9 +834,10 @@ def generar_variantes_automaticas(nombre: str) -> List[str]:
     unicas: List[str] = []
     for variante in variantes:
         limpia = variante.strip()
-        if limpia and limpia not in vistos:
-            vistos.add(limpia)
-            unicas.append(limpia)
+        if not limpia or limpia in vistos or _es_honorifico(limpia):
+            continue
+        vistos.add(limpia)
+        unicas.append(limpia)
     return sorted(unicas, key=str.casefold)
 
 

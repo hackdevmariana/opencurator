@@ -822,6 +822,27 @@ def test_variantes_automaticas_con_dos_tokens():
     assert "Platón" not in variantes
 
 
+def test_variantes_automaticas_no_generan_honorificos_sueltos():
+    variantes = generar_variantes_automaticas("Roy A. Childs, Jr.")
+
+    assert "Childs, Jr." in variantes
+    assert "Roy Childs" in variantes
+    assert "Jr." not in variantes
+
+
+def test_variantes_automaticas_detectan_honorifico_sin_punto():
+    variantes = generar_variantes_automaticas("Roy A. Childs Jr")
+
+    assert "Jr" not in variantes
+    assert "Childs Jr" in variantes
+
+
+def test_variantes_automaticas_conservan_apellidos_no_bloqueados():
+    variantes = generar_variantes_automaticas("David S. D'Amato")
+
+    assert "D'Amato" in variantes
+
+
 def test_mergear_variantes_quita_duplicados_case_insensitive():
     assert mergear_variantes(
         ["Schumpeter"], ["schumpeter", "Prof. Schumpeter"]
