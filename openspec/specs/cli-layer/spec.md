@@ -221,7 +221,23 @@ artifact. `--force` MUST combine with `--variantes` and `--auto-variantes`,
 MUST take precedence when mentions exist, and `--quick` MUST have no effect
 with it. When no document mentions the entity, `generate profile` MUST fail
 with a clear, actionable error and exit code 2 without writing an artifact
-unless `--force` is given. Generation logic MUST live in `core/`; the CLI MUST
+unless `--force` is given.
+`generate profile` MUST accept a `--skip-existing` flag (alias `--if-missing`)
+implementing an ensure-exists operation. When `_meta/perfiles/<slug>.md` does
+not exist, the command MUST create the standalone skeleton exactly as `--force`
+does — no document search, no LLM call, no `config.yaml` required — applying
+`--variantes` and `--auto-variantes` when given. When the profile already
+exists, the command MUST NOT write anything, MUST NOT add or merge `variantes`
+(manual curation is respected), MUST print a yellow warning
+`Perfil <entidad>: ya existe, omitido.` and MUST exit 0 without the creation
+summary. `--skip-existing` MUST take precedence over `--force`: when both flags
+are given and the profile exists, the command MUST skip. `--skip-existing` MUST
+NOT relax any precondition: the slug MUST still be validated before touching
+the filesystem (exit 2 when invalid) and the project MUST still be initialized
+(exit 2 suggesting `oc init`). Exit codes are 0 when the profile is created or
+skipped and 2 when the slug is invalid or the project is not initialized; the
+exit code 1 for failed sections does not apply because no LLM is called.
+Generation logic MUST live in `core/`; the CLI MUST
 NOT embed it.
 
 #### Scenario: generate is listed in help
@@ -316,6 +332,49 @@ NOT embed it.
   mentions it
 - **THEN** a red error names the entity and suggests checking the spelling or
   ingesting more documents, and the exit code is 2
+
+#### Scenario: skip-existing creates the profile when missing
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --skip-existing` runs
+  in an initialized project where no document mentions the entity and no
+  profile exists yet
+- **THEN** `_meta/perfiles/joseph-alois-schumpeter.md` is written with the
+  profile format skeleton, the summary contains
+  `Perfil creado en modo standalone (sin documentos ingeridos)`, and the exit
+  code is 0
+
+#### Scenario: skip-existing skips an existing profile
+- **WHEN** `generate profile "Ludwig von Mises" --skip-existing` runs and
+  `_meta/perfiles/ludwig-von-mises.md` already exists
+- **THEN** no file is written, a yellow warning states
+  `Perfil Ludwig von Mises: ya existe, omitido.`, no creation summary is
+  printed, and the exit code is 0
+
+#### Scenario: skip-existing does not touch variantes of an existing profile
+- **WHEN** `generate profile "Ludwig von Mises" --skip-existing
+  --auto-variantes` runs and the profile already exists
+- **THEN** the profile file is left byte for byte unchanged (no `variantes` are
+  added or merged), the warning is printed, and the exit code is 0
+
+#### Scenario: skip-existing wins over force
+- **WHEN** `generate profile "Ludwig von Mises" --skip-existing --force` runs
+  and the profile already exists
+- **THEN** the profile is skipped with no write, the warning is printed, and
+  the exit code is 0
+
+#### Scenario: skip-existing requires an initialized project
+- **WHEN** `generate profile "Mises" --skip-existing` runs without
+  `00_inbox/` or `10_docs/`
+- **THEN** a red error suggests running `oc init` and the exit code is 2
+
+#### Scenario: skip-existing does not bypass slug validation
+- **WHEN** `generate profile "." --skip-existing` runs
+- **THEN** a red error states that the entity name is not valid, no file is
+  created under `_meta/perfiles/`, and the exit code is 2
+
+#### Scenario: skip-existing does not require config
+- **WHEN** `generate profile "Joseph Alois Schumpeter" --skip-existing` runs
+  in an initialized project without `config.yaml` and no profile exists yet
+- **THEN** the profile is written in standalone mode and the exit code is 0
 
 ### Requirement: CLI output MUST NOT leak third-party dependency warnings
 Running any command MUST NOT print warnings such as the urllib3
