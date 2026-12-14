@@ -524,3 +524,145 @@ def test_force_preserva_variantes_existentes(runner, proyecto):
 
     assert resultado.exit_code == 0, resultado.output
     assert _frontmatter(destino)["variantes"] == ["Ludwig von Mises"]
+
+
+# --- skip-existing / if-missing ---------------------------------------------
+
+
+def _perfil_curado_schumpeter(proyecto: Path, variantes: bool = False) -> Path:
+    destino = _perfil_schumpeter(proyecto)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    datos = (
+        "---\n"
+        "entidad: Joseph Alois Schumpeter\n"
+        "generado: 2026-01-01T00:00:00Z\n"
+        "obras: []\n"
+    )
+    if variantes:
+        datos += "variantes:\n- Schumpeter\n"
+    datos += "---\n\n# Perfil: Joseph Alois Schumpeter\n\nContenido curado a mano.\n"
+    destino.write_text(datos, encoding="utf-8")
+    return destino
+
+
+def test_skip_existing_crea_perfil_si_falta(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(
+        app,
+        ["generate", "profile", "Joseph Alois Schumpeter", "--skip-existing"],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (
+        "Perfil creado en modo standalone (sin documentos ingeridos)"
+        in resultado.output
+    )
+    destino = _perfil_schumpeter(proyecto)
+    assert destino.exists()
+    frontmatter = _frontmatter(destino)
+    assert frontmatter["entidad"] == "Joseph Alois Schumpeter"
+    assert frontmatter["obras"] == []
+    markdown = destino.read_text(encoding="utf-8")
+    assert "# Perfil: Joseph Alois Schumpeter" in markdown
+    assert "## Referencias" in markdown
+    assert "_(no disponible)_" in markdown
+
+
+def test_skip_existing_omite_existente_sin_escribir(runner, proyecto):
+    _init(runner)
+    destino = _perfil_curado_schumpeter(proyecto)
+    antes = destino.read_bytes()
+    mtime = destino.stat().st_mtime_ns
+
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Joseph Alois Schumpeter", "--if-missing"]
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (
+        "Perfil Joseph Alois Schumpeter: ya existe, omitido."
+        in resultado.output
+    )
+    assert "standalone" not in resultado.output
+    assert destino.read_bytes() == antes
+    assert destino.stat().st_mtime_ns == mtime
+
+
+def test_skip_existing_no_toca_variantes_de_existente(runner, proyecto):
+    _init(runner)
+    destino = _perfil_curado_schumpeter(proyecto, variantes=True)
+    antes = destino.read_bytes()
+
+    resultado = runner.invoke(
+        app,
+        [
+            "generate",
+            "profile",
+            "Joseph Alois Schumpeter",
+            "--skip-existing",
+            "--auto-variantes",
+        ],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "ya existe, omitido." in resultado.output
+    assert destino.read_bytes() == antes
+    assert _frontmatter(destino)["variantes"] == ["Schumpeter"]
+
+
+def test_skip_existing_gana_sobre_force(runner, proyecto):
+    _init(runner)
+    destino = _perfil_curado_schumpeter(proyecto)
+    antes = destino.read_bytes()
+
+    resultado = runner.invoke(
+        app,
+        [
+            "generate",
+            "profile",
+            "Joseph Alois Schumpeter",
+            "--skip-existing",
+            "--force",
+        ],
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "ya existe, omitido." in resultado.output
+    assert "standalone" not in resultado.output
+    assert destino.read_bytes() == antes
+
+
+def test_skip_existing_sin_init_exit_2(runner, proyecto):
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Mises", "--skip-existing"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "init" in resultado.output
+    assert "Traceback" not in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_skip_existing_slug_invalido_exit_2(runner, proyecto):
+    _init(runner)
+
+    resultado = runner.invoke(
+        app, ["generate", "profile", ".", "--skip-existing"]
+    )
+
+    assert resultado.exit_code == 2
+    assert "no válido" in resultado.output
+    assert not (proyecto / "_meta" / "perfiles").exists()
+
+
+def test_skip_existing_sin_config_exit_0(runner, proyecto):
+    _init(runner)
+    (proyecto / "config.yaml").unlink()
+
+    resultado = runner.invoke(
+        app, ["generate", "profile", "Mises", "--skip-existing"]
+    )
+
+    assert resultado.exit_code == 0, resultado.output
+    assert (proyecto / "_meta" / "perfiles" / "mises.md").exists()

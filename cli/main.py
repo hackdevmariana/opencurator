@@ -816,6 +816,15 @@ def generate_profile(
             "(útil antes de ingerir los documentos)"
         ),
     ),
+    skip_existing: bool = typer.Option(
+        False,
+        "--skip-existing",
+        "--if-missing",
+        help=(
+            "Crea el perfil solo si no existe; si ya existe, no lo toca "
+            "(sin menciones ni LLM cuando falta)"
+        ),
+    ),
     variantes: Optional[str] = typer.Option(
         None,
         "--variantes",
@@ -832,11 +841,18 @@ def generate_profile(
     if not slug or not any(caracter.isalnum() for caracter in slug):
         raise ValueError(f"Nombre de entidad no válido: '{nombre_entidad}'.")
 
-    if force:
-        # Solo valida que el proyecto exista; no busca menciones ni usa el LLM.
-        _documentos_del_proyecto()
+    documentos = _documentos_del_proyecto()
+    destino = Path(META) / "perfiles" / f"{slug}.md"
+    if skip_existing and destino.exists():
+        rich.print(
+            f"[yellow]Perfil {escape(nombre_entidad)}: ya existe, "
+            "omitido.[/yellow]"
+        )
+        return
+
+    if force or skip_existing:
+        # Sin búsqueda de menciones, sin LLM y sin config.yaml.
         secciones: Secciones = {clave: None for clave in SECCIONES}
-        destino = Path(META) / "perfiles" / f"{slug}.md"
         destino.parent.mkdir(parents=True, exist_ok=True)
         generado_en = datetime.now(timezone.utc)
         destino.write_text(
@@ -858,8 +874,6 @@ def generate_profile(
             f"{destino}"
         )
         return
-
-    documentos = _documentos_del_proyecto()
 
     parseados: List[tuple] = []
     invalidos = 0
@@ -922,7 +936,6 @@ def generate_profile(
 
     variantes_nuevas = _variantes_desde_flags(nombre_entidad, variantes, auto_variantes)
 
-    destino = Path(META) / "perfiles" / f"{slug}.md"
     destino.parent.mkdir(parents=True, exist_ok=True)
     generado_en = datetime.now(timezone.utc)
     destino.write_text(
