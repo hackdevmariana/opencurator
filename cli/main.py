@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from dataclasses import asdict
 from datetime import date, datetime, timezone
@@ -625,6 +626,9 @@ app.add_typer(generate_app, name="generate")
 export_app = typer.Typer(help="Exportar el vault a otros formatos.")
 app.add_typer(export_app, name="export")
 
+import_app = typer.Typer(help="Importar artefactos compartidos a la wiki.")
+app.add_typer(import_app, name="import")
+
 
 @export_app.command("obsidian")
 @_manejar_errores
@@ -651,6 +655,120 @@ def export_obsidian(
         rich.print(
             f"[yellow]Aviso: {omitidos} documentos con frontmatter inválido omitidos[/yellow]"
         )
+
+
+def _resolver_perfiles_export(
+    nombres: List[str], perfiles_dir: Path
+) -> List[Path]:
+    """Resuelve nombres de entidad a rutas de perfil (all-or-nothing)."""
+    from core.generation.profile_merger import _leer_perfil
+
+    rutas: List[Path] = []
+    vistos: set[str] = set()
+    for nombre in nombres:
+        slug = DocumentoMetadata.generar_id(nombre)
+        candidato = perfiles_dir / f"{slug}.md"
+        if not candidato.is_file():
+            candidato = None
+            for ruta in sorted(perfiles_dir.glob("*.md")):
+                try:
+                    perfil = _leer_perfil(ruta)
+                except (OSError, ValueError, yaml.YAMLError):
+                    continue
+                if perfil.entidad.casefold() == nombre.casefold():
+                    candidato = ruta
+                    break
+        if candidato is None or not candidato.is_file():
+            raise ValueError(f"No se encontró el perfil '{nombre}'.")
+        clave = str(candidato.resolve())
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        rutas.append(candidato)
+    return rutas
+
+
+@export_app.command("profiles")
+@_manejar_errores
+def export_profiles(
+    nombres: Optional[List[str]] = typer.Argument(
+        None, help="Nombres de entidades a exportar"
+    ),
+    all_profiles: bool = typer.Option(
+        False,
+        "--all",
+        help="Exportar todos los perfiles de _meta/perfiles/",
+    ),
+    strip_references: bool = typer.Option(
+        False,
+        "--strip-references",
+        help="Vaciar la sección de referencias locales en el paquete",
+    ),
+    output: Optional[Path] = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Ruta del paquete (por defecto '_export/perfiles.tar.gz').",
+    ),
+) -> None:
+    """Exporta perfiles a un paquete .tar.gz compartible."""
+    from core.generation.packaging import empaquetar_perfiles
+
+    if not Path(META).is_dir():
+        raise FileNotFoundError(
+            "No se encontró '_meta/'. Ejecuta 'oc init' primero."
+        )
+    seleccion = list(nombres or [])
+    if all_profiles and seleccion:
+        raise ValueError("No combines nombres con --all.")
+    if not all_profiles and not seleccion:
+        raise ValueError("Debes indicar entidades o usar --all.")
+
+    perfiles_dir = Path(META) / "perfiles"
+    if all_profiles:
+        rutas = (
+            sorted(perfiles_dir.glob("*.md")) if perfiles_dir.is_dir() else []
+        )
+        if not rutas:
+            rich.print("[yellow]No hay perfiles para exportar[/yellow]")
+            return
+    else:
+        if not perfiles_dir.is_dir():
+            # permitirá resolver y fallar por nombre concreto
+            perfiles_dir.mkdir(parents=True, exist_ok=True)
+        rutas = _resolver_perfiles_export(seleccion, perfiles_dir)
+
+    salida = output if output is not None else Path("_export") / "perfiles.tar.gz"
+    resultado = empaquetar_perfiles(rutas, salida, strip_references)
+    mensaje = f"✓ {resultado.perfiles} perfiles exportados a {salida}"
+    if strip_references:
+        mensaje += " · referencias vaciadas"
+    rich.print(f"[green]{mensaje}[/green]")
+
+
+@import_app.command("profiles")
+@_manejar_errores
+def import_profiles(
+    archivo: Path = typer.Argument(..., help="Paquete .tar.gz a importar"),
+) -> None:
+    """Importa perfiles desde un paquete .tar.gz."""
+    from core.generation.packaging import desempaquetar_perfiles
+
+    if not Path(META).is_dir():
+        raise FileNotFoundError(
+            "No se encontró '_meta/'. Ejecuta 'oc init' primero."
+        )
+    try:
+        resultado = desempaquetar_perfiles(archivo, Path(META) / "perfiles")
+    except (tarfile.TarError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Paquete inválido: {exc}") from None
+    if not resultado.nuevos and not resultado.fusionados:
+        rich.print("[yellow]No hay perfiles nuevos que importar.[/yellow]")
+        return
+    rich.print(
+        f"[green]✓ Importados: {len(resultado.nuevos)} nuevos · "
+        f"{len(resultado.fusionados)} fusionados[/green]"
+    )
 
 
 def _documentos_del_proyecto() -> List[Path]:

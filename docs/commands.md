@@ -47,6 +47,11 @@ Exportar el vault a otros formatos.
 Generar artefactos curados en _meta/
 
 
+## `oc import`
+
+Importar artefactos compartidos a la wiki.
+
+
 ## `oc ingest`
 
 Ingerir fuentes externas (PDF o URL)
