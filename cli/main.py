@@ -3128,5 +3128,154 @@ def setup() -> None:
     )
 
 
+@app.command("triage")
+@_manejar_errores
+def triage(
+    directorio: str = typer.Argument(..., help="Directorio con archivos a clasificar"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Mover los archivos a triage/<categoria>/ (dry-run por defecto)"
+    ),
+) -> None:
+    """Clasifica archivos PDF/MD/TXT con el LLM para revisión previa a la ingesta.
+
+    Por defecto muestra una tabla propuesta sin mover nada; --apply crea
+    triage/<categoria>/ y mueve los archivos. Los errores por archivo se
+    reportan como Desconocido en triage/errores/ sin abortar el lote.
+    """
+    from core.classification.triage import (
+        CATEGORIA_ERROR,
+        clasificar_archivo,
+        extraer_texto,
+    )
+
+    base = Path(directorio)
+    if not base.exists():
+        raise FileNotFoundError(f"No existe el directorio '{directorio}'")
+    if not base.is_dir():
+        raise ValueError(f"'{directorio}' no es un directorio.")
+
+    config = load_config()
+    llm = crear_llm(config)
+
+    extensiones = {".pdf", ".md", ".txt"}
+    archivos = sorted(
+        ruta
+        for ruta in base.iterdir()
+        if ruta.is_file() and ruta.suffix.lower() in extensiones
+    )
+    ignorados = [
+        ruta.name
+        for ruta in sorted(base.iterdir())
+        if ruta.is_file() and ruta.suffix.lower() not in extensiones
+    ]
+
+    if not archivos:
+        rich.print("[yellow]No hay archivos para clasificar[/yellow]")
+        if ignorados:
+            rich.print(
+                f"[yellow]Aviso: {len(ignorados)} archivos de otras extensiones ignorados[/yellow]"
+            )
+        return
+
+    tabla = Table(title=f"Triage de {base.name}")
+    tabla.add_column("Archivo", style="white")
+    tabla.add_column("Categoría propuesta", style="cyan")
+    tabla.add_column("Destino", style="green")
+
+    # clasificación (paso lento)
+    resultados: list[dict] = []
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        console=rich.get_console(),
+    ) as progreso:
+        tarea = progreso.add_task("Clasificando", total=len(archivos))
+        for ruta in archivos:
+            progreso.update(tarea, description=f"Clasificando {ruta.name}")
+            try:
+                texto = extraer_texto(ruta)
+                clasificacion = clasificar_archivo(texto, llm)
+                resultados.append(
+                    {
+                        "ruta": ruta,
+                        "nombre": ruta.name,
+                        "categoria": clasificacion.categoria,
+                        "confianza": clasificacion.confianza,
+                        "error": None,
+                    }
+                )
+            except Exception as exc:
+                resultados.append(
+                    {
+                        "ruta": ruta,
+                        "nombre": ruta.name,
+                        "categoria": CATEGORIA_ERROR,
+                        "confianza": "baja",
+                        "error": str(exc),
+                    }
+                )
+            progreso.advance(tarea)
+
+    errores = 0
+    clasificados = 0
+    for r in resultados:
+        nombre = r["nombre"]
+        categoria = r["categoria"]
+        confianza = r["confianza"]
+        es_error = r["error"] is not None
+        if es_error:
+            errores += 1
+
+        carpeta = "errores" if es_error else categoria
+        destino_dir = base / "triage" / carpeta
+        destino = destino_dir / nombre
+        destino_mostrado = str(Path("triage") / carpeta)
+
+        if confianza == "baja" and not es_error:
+            cat_celda = f"[yellow]{escape(categoria)} ⚠️ baja[/yellow]"
+        elif es_error:
+            cat_celda = f"[yellow]{escape(categoria)}[/yellow]"
+        else:
+            cat_celda = escape(categoria)
+
+        estado_destino = destino_mostrado
+        if apply:
+            if destino.exists():
+                estado_destino = "[yellow]⚠️ Destino existe[/yellow]"
+            else:
+                destino_dir.mkdir(parents=True, exist_ok=True)
+                r["ruta"].rename(destino)
+                if not es_error:
+                    clasificados += 1
+        else:
+            if destino.exists():
+                estado_destino = f"{destino_mostrado} [yellow](ya existe)[/yellow]"
+
+        tabla.add_row(escape(nombre), cat_celda, estado_destino)
+        if es_error:
+            rich.print(f"[yellow]Aviso: {escape(nombre)}: {escape(str(r['error']))}[/yellow]")
+
+    rich.print(tabla)
+
+    if ignorados:
+        rich.print(
+            f"[yellow]Aviso: {len(ignorados)} archivos de otras extensiones ignorados[/yellow]"
+        )
+
+    if not apply:
+        rich.print(
+            f"[yellow]Para aplicar: oc triage {escape(directorio)} --apply[/yellow]"
+        )
+        raise typer.Exit(1)
+
+    rich.print(f"[green]✓ {clasificados} archivos clasificados[/green]")
+    if errores:
+        rich.print(
+            f"[yellow]Aviso: {errores} archivos con errores en triage/errores/[/yellow]"
+        )
+        raise typer.Exit(1)
+
 if __name__ == "__main__":
     app()
