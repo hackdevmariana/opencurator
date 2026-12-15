@@ -10,11 +10,11 @@ en tests.
 ## Decisions
 
 1. **Categorías**: `CATEGORIAS = ("Libro", "Articulo", "Ensayo", "Capitulo",
-   "Resumen", "Resena", "Anuncio", "Otro")` en core (fuente única, sin
+   "Resumen", "Resena", "Anuncio", "Legislacion", "Otro")` en core (fuente única, sin
    tildes/ñ porque son nombres de carpeta); `CATEGORIA_ERROR = "Desconocido"`
    y carpeta `errores/` son especiales, fuera del tuple. Cada categoría tiene
    su subcarpeta `triage/<categoria>/`, incluidas `Resumen/`, `Resena/` y
-   `Anuncio/` para que el curador decida si ingerirlas.
+   `Anuncio/` y `Legislacion/` para que el curador decida si ingerirlas.
 2. **Extracción** (`extraer_texto(ruta)`): PDF con `pypdf.PdfReader` sobre las
    primeras `PAGINAS_TRIAGE = 5` páginas (sin tocar converters.py); `.md`/`.txt`
    lectura directa; todo truncado a `MAX_CHARS = 6000`. PDF ilegible/vacío o
@@ -22,11 +22,11 @@ en tests.
    amarillo al final, no se mueven). Escaneo no recursivo del directorio.
 3. **Prompt estricto con definiciones** (`prompt_clasificacion(texto)`): para
    cada categoría, definición breve + ejemplo, con énfasis en distinguir
-   Libro vs Resumen vs Resena vs Anuncio (p. ej. "Un PDF de 3 páginas con
+   Libro vs Resumen vs Resena vs Anuncio vs Legislacion (p. ej. "Un PDF de 3 páginas con
    ISBN, precio, QR de compra y sin contenido argumentativo es un Anuncio, no
    un Libro. Un PDF que resume los puntos clave de una obra mayor es un
    Resumen, no un Libro. Un PDF que critica o analiza una obra existente es
-   una Reseña, no un Libro."). Exige SOLO
+   una Reseña, no un Libro. Un Real Decreto o norma con número de BOE es Legislacion, no un Articulo."). Exige SOLO
    `{"categoria": "<una de CATEGORIAS>", "confianza": "alta|media|baja"}`.
    `clasificar_archivo(texto, llm)` limpia fences, `json.loads` y devuelve un
    dataclass congelado `Clasificacion(categoria, confianza)`; exige `categoria`

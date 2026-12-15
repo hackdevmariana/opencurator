@@ -21,6 +21,7 @@ CATEGORIAS = (
     "Resumen",
     "Resena",
     "Anuncio",
+    "Legislacion",
     "Otro",
 )
 CATEGORIA_ERROR = "Desconocido"
@@ -91,6 +92,12 @@ def prompt_clasificacion(texto: str) -> str:
         "no la obra.\n"
         "- Anuncio: material promocional/editorial (folletos, teasers, fichas de "
         "venta con ISBN y precio). NO debe ingestarse como fuente.\n"
+        "- Legislacion: Documentos oficiales, leyes, decretos, normativas, "
+        "convocatorias de subvenciones, resoluciones administrativas. Se "
+        "caracterizan por lenguaje jurídico, estructura de artículos/"
+        "disposiciones, y propósito regulatorio o administrativo. Ejemplo: "
+        "\"Real Decreto 463/2020\", \"Ley Orgánica 3/2018\", "
+        "\"Convocatoria de subvenciones BOE-A-2020-4567\".\n"
         "- Otro: no clasificable.\n\n"
         "Ejemplos de distinción:\n"
         "- Un PDF de 3 páginas con ISBN, precio, QR de compra y sin contenido "
@@ -98,11 +105,13 @@ def prompt_clasificacion(texto: str) -> str:
         "- Un PDF que resume los puntos clave de una obra mayor es un Resumen, "
         "no un Libro.\n"
         "- Un PDF que critica o analiza una obra existente es una Reseña, no "
-        "un Libro.\n\n"
+        "un Libro.\n"
+        "- Un Real Decreto o una norma con número de BOE es Legislacion, no un "
+        "Articulo ni un Otro.\n\n"
         "IMPORTANTE: responde SOLO con un JSON válido, sin texto adicional, sin "
         "markdown. La forma exacta es:\n"
         '{"categoria": "<una de: Libro, Articulo, Ensayo, Capitulo, Resumen, '
-        'Resena, Anuncio, Otro>", "confianza": "alta|media|baja"}\n\n'
+        'Resena, Anuncio, Legislacion, Otro>", "confianza": "alta|media|baja"}\n\n'
         "Texto a clasificar:\n"
         "---\n"
         f"{texto}\n"

@@ -18,7 +18,7 @@
       tabla Rich; dry-run hint exit 1; --apply mueve con `errores/` y resumen;
       confianza baja marca la fila)
 - [x] 2.3 Tests core (`tests/core/classification/test_triage.py`): prompt pide
-      JSON con las 8 categorías y definiciones/ejemplos (Libro≠Resumen≠Resena
+      JSON con las 9 categorías y definiciones/ejemplos (Libro≠Resumen≠Resena≠Legislacion
       ≠Anuncio); JSON válido → `Clasificacion(categoria, confianza)`; JSON
       inválido/categoría fuera/confianza inválida → ValueError; extracción
       md/txt truncada a MAX_CHARS; extracción PDF con
@@ -36,3 +36,7 @@
 - [x] 3.2 `pytest tests/ -q` en verde
 - [x] 3.3 `openspec validate 2026-12-14-add-triage-command --strict` en verde
 - [x] 3.4 Regenerar `docs/commands.md` (comando nuevo)
+
+## 4. Enmienda: categoría Legislacion (9 categorías)
+- [x] 4.1 `CATEGORIAS` + prompt (definición/ejemplos Real Decreto, Ley Orgánica, BOE) + JSON inline en `core/classification/triage.py`; deltas core-classification y cli-layer actualizados a 9 categorías; tests core+CLI actualizados + regresión Real Decreto/BOE → Legislacion
+- [x] 4.2 Verificación: pytest dirigido, pytest completo, openspec validate --strict y re-archivo con specs base sincronizados

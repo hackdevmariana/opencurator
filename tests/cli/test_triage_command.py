@@ -211,3 +211,14 @@ def test_error_llm_invalido_va_a_errores(runner, proyecto, monkeypatch):
     assert r.exit_code == 1
     assert (d / "triage" / "errores" / "a.md").exists()
     assert "Desconocido" in r.output
+
+def test_legislacion_se_mueve_a_carpeta_legislacion(runner, proyecto, monkeypatch):
+    _init(runner)
+    d = _crear_descargas(proyecto, {"rd.md": "Real Decreto-ley 6/2020 BOE"})
+    _parchear_llm(monkeypatch, FakeLLM('{"categoria": "Legislacion", "confianza": "alta"}'))
+
+    r = runner.invoke(app, ["triage", str(d), "--apply"])
+
+    assert r.exit_code == 0
+    assert (d / "triage" / "Legislacion" / "rd.md").exists()
+    assert "✓ 1 archivos clasificados" in r.output

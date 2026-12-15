@@ -8,7 +8,7 @@ Necesitan una forma rápida de separarlos en subcarpetas para revisión humana.
 ## What Changes
 - cli-layer (ADDED): `oc triage <directorio> [--apply]` clasifica archivos
   PDF/MD/TXT con el LLM en `Libro`, `Articulo`, `Ensayo`, `Capitulo`,
-  `Resumen`, `Resena`, `Anuncio`, `Otro`. Dry-run por defecto (tabla Rich con
+  `Resumen`, `Resena`, `Anuncio`, `Legislacion`, `Otro`. Dry-run por defecto (tabla Rich con
   barra de progreso, nada se mueve); `--apply` mueve a
   `<directorio>/triage/<categoria>/`. `confianza: baja` marca la fila en
   amarillo (no enruta). Errores → `Desconocido` en `triage/errores/` sin

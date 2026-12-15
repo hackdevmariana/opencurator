@@ -31,8 +31,9 @@ class FakeLLM:
 FIXTURE_PDF = Path("tests/fixtures/minimal.pdf")
 
 
-def test_prompt_contiene_8_categorias_y_definiciones() -> None:
+def test_prompt_contiene_9_categorias_y_definiciones() -> None:
     prompt = prompt_clasificacion("texto de prueba")
+    assert len(CATEGORIAS) == 9
     for categoria in CATEGORIAS:
         assert categoria in prompt
     # definiciones/ejemplos clave
@@ -42,6 +43,12 @@ def test_prompt_contiene_8_categorias_y_definiciones() -> None:
     assert "Anuncio" in prompt
     assert "Resumen" in prompt
     assert "Reseña" in prompt or "Resena" in prompt
+    # Legislacion
+    assert "Legislacion" in prompt
+    assert "Real Decreto 463/2020" in prompt
+    assert "Ley Orgánica 3/2018" in prompt
+    assert "BOE-A-2020-4567" in prompt
+    assert "jurídico" in prompt
     # distinción explícita
     assert "no un Libro" in prompt
     assert "fuente primaria" in prompt.lower()
@@ -82,6 +89,22 @@ def test_regresion_promocional_isbn_precio_qr_es_anuncio() -> None:
     # el prompt enviado debe contener el texto y las definiciones
     assert "ISBN" in llm.ultimo_prompt
     assert "QR" in llm.ultimo_prompt
+
+def test_regresion_real_decreto_boe_es_legislacion() -> None:
+    texto = (
+        "Real Decreto-ley 6/2020, de 10 de marzo, por el que se adoptan "
+        "determinadas medidas urgentes en el ámbito económico. BOE-A-2020-3434. "
+        "Artículo 1. Objeto. Disposiciones adicionales."
+    )
+    llm = FakeLLM('{"categoria": "Legislacion", "confianza": "alta"}')
+    resultado = clasificar_archivo(texto, llm)
+    assert resultado.categoria == "Legislacion"
+    assert resultado.confianza == "alta"
+    # el prompt enviado debe contener la definición/ejemplos de Legislacion
+    assert "Legislacion" in llm.ultimo_prompt
+    assert "Real Decreto 463/2020" in llm.ultimo_prompt
+    assert "BOE-A-2020-4567" in llm.ultimo_prompt
+    assert "Real Decreto" in llm.ultimo_prompt
 
 
 def test_clasificar_json_invalido_lanza() -> None:
