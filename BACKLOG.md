@@ -58,20 +58,39 @@ OpenCurator debe preferir footnotes `[^n]` sobre bloques planos al final.
 Cuando la extracción no pueda reconstruir los marcadores, dejar las notas en
 una sección `## Notas` al final del documento. Preservar, no perder.
 
-### Conexión con el libro
-Capítulo candidato: *"El conocimiento heredado: cómo las notas al pie de un
-artículo de 1958 se re-coordinan, setenta años después, en un grafo que
-cualquier lector puede seguir."*
-
-Es la materialización de la tesis de Hayek: el conocimiento disperso en las
-notas al pie de miles de artículos se hace navegable sin destruir su
-estructura local. La IA no reemplaza al curador; hereda su trabajo.
-
 ### Casos de prueba reales (hackathon 2026-12-13)
 - Artículo sobre Las Casas y Vitoria con notas (4)-(8) citando a Menéndez Pidal,
   Fernández de Oviedo, Tamayo. Incluye "Ob. cit." en notas (5) y (7).
 - Página 169 del PDF: ejemplo perfecto de notas al pie con referencias
   cruzadas y bibliografía completa.
+
+## oc search-concept — Nodos de concepto con capa semántica (Kirzner / preferencia revelada)
+
+**Estado:** Idea validada en hackathon (2026-12-15) · Pendiente de spec OpenSpec
+**Prioridad:** Alta (capítulo estrella del libro)
+**Base teórica:** Kirzner (alerta empresarial / descubrimiento) + Mises/Huerta de Soto
+   (preferencia revelada). NO Hayek: Hayek es coordinación de conocimiento conocido;
+   esto es descubrimiento de conocimiento no buscado.
+
+### Insight arquitectónico
+Un "nodo de concepto" es estructuralmente un perfil de tipo concepto
+(entidad + variantes + referencias + ideas clave). Por tanto el pipeline de
+perfiles YA es un motor de conceptos: basta con `--tipo concepto` en
+`generate profile` para que `enrich-profiles` rellene las referencias de un
+concepto sin código nuevo.
+
+### Capa determinista (factible pronto, sin LLM)
+- Buscar término + variantes con límites de palabra (como autores).
+- Al encontrar, extraer la oración ±1 como "cita textual" en `## Citas textuales`.
+- Genera: porciones de texto donde enlazar, citas, referencias cruzadas.
+
+### Capa semántica (v2, embeddings o LLM por fragmento — NO en hackathon)
+- APLICACIONES: encontrar que "valora más una muela que un diamante" es
+  valor subjetivo SIN que la palabra aparezca (inferencia, no matching).
+- PREFERENCIA REVELADA: detectar contradicciones entre lo que un autor DECLARA
+  (valor-trabajo) y lo que APLICA en otros pasajes (valor subjetivo).
+  Es un detector de contradicciones teóricas.
+- Coste y error de otro orden: requiere vector search sobre fragmentos.
 
 
 ## v2 (arquitectura y features avanzadas)
@@ -88,6 +107,7 @@ estructura local. La IA no reemplaza al curador; hereda su trabajo.
 ## Descartado / Fuera de scope
 
 - Copiar PDFs a directorio central: se resuelve con script bash en `scripts/organize-pdfs.sh`
+
 
 
 
