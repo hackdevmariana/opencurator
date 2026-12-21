@@ -3277,5 +3277,192 @@ def triage(
         )
         raise typer.Exit(1)
 
+@app.command("discover")
+@_manejar_errores
+def discover(
+    directorio: str = typer.Argument(..., help="Directorio con archivos Markdown a analizar"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Inyectar entidades: en el frontmatter (dry-run por defecto)"
+    ),
+) -> None:
+    """Descubre Autores/Obras/Conceptos en Markdown y propone perfiles (copiloto).
+
+    Por defecto analiza y muestra una tabla + un script para copiar; nunca
+    crea perfiles. Con --apply inyecta las entidades en el frontmatter
+    preservando el cuerpo byte a byte.
+    """
+    from core.discovery import (
+        descubrir_entidades,
+        extraer_cuerpo,
+        fusionar_entidades,
+        inyectar_entidades,
+    )
+    from schemas.documento import DocumentoMetadata
+
+    base = Path(directorio)
+    if not base.exists():
+        raise FileNotFoundError(f"No existe el directorio '{directorio}'")
+    if not base.is_dir():
+        raise ValueError(f"'{directorio}' no es un directorio.")
+
+    config = load_config()
+    llm = crear_llm(config)
+
+    mds = sorted(ruta for ruta in base.iterdir() if ruta.is_file() and ruta.suffix.lower() == ".md")
+    ignorados = [
+        ruta.name
+        for ruta in sorted(base.iterdir())
+        if ruta.is_file() and ruta.suffix.lower() != ".md"
+    ]
+
+    if not mds:
+        rich.print("[yellow]No hay archivos Markdown[/yellow]")
+        if ignorados:
+            rich.print(f"[yellow]Aviso: {len(ignorados)} archivos de otras extensiones ignorados[/yellow]")
+        return
+
+    tabla = Table(title=f"Discover: {base.name}")
+    tabla.add_column("Archivo", style="white")
+    tabla.add_column("Autores", style="cyan")
+    tabla.add_column("Obras", style="magenta")
+    tabla.add_column("Conceptos", style="green")
+
+    resultados: list[dict] = []
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        console=rich.get_console(),
+    ) as progreso:
+        tarea = progreso.add_task("Descubriendo", total=len(mds))
+        for ruta in mds:
+            progreso.update(tarea, description=f"Analizando {ruta.name}")
+            texto_archivo = ruta.read_text(encoding="utf-8")
+            # validar frontmatter (sin LLM)
+            try:
+                doc = DocumentoMetadata.desde_markdown(texto_archivo)
+            except Exception as exc:
+                resultados.append({
+                    "ruta": ruta,
+                    "nombre": ruta.name,
+                    "error": f"sin frontmatter válido ({exc})",
+                    "entidades": None,
+                    "entidades_existentes": [],
+                    "skip_frontmatter": True,
+                })
+                progreso.advance(tarea)
+                continue
+
+            # texto para el LLM: cuerpo (sin frontmatter)
+            cuerpo = extraer_cuerpo(texto_archivo).strip()
+            if not cuerpo:
+                # fallback a titulo/resumen
+                cuerpo = (doc.titulo or "") + "\n" + (doc.resumen or "")
+            try:
+                entidades = descubrir_entidades(cuerpo, llm)
+                resultados.append({
+                    "ruta": ruta,
+                    "nombre": ruta.name,
+                    "error": None,
+                    "entidades": entidades,
+                    "entidades_existentes": list(doc.entidades),
+                    "skip_frontmatter": False,
+                })
+            except Exception as exc:
+                resultados.append({
+                    "ruta": ruta,
+                    "nombre": ruta.name,
+                    "error": str(exc),
+                    "entidades": None,
+                    "entidades_existentes": list(doc.entidades),
+                    "skip_frontmatter": False,
+                })
+            progreso.advance(tarea)
+
+    errores = 0
+    actualizados = 0
+    pendientes = 0
+    autores_todos: list[str] = []
+    hay_entidades = False
+
+    for r in resultados:
+        nombre = r["nombre"]
+        if r["error"]:
+            if r["skip_frontmatter"]:
+                rich.print(f"[yellow]Aviso: {escape(nombre)}: {escape(r['error'])}[/yellow]")
+                tabla.add_row(escape(nombre), "[yellow](omitido)[/yellow]", "-", "-")
+                continue
+            errores += 1
+            rich.print(f"[yellow]Aviso: {escape(nombre)}: {escape(str(r['error']))}[/yellow]")
+            tabla.add_row(escape(nombre), "[yellow]⚠️ error[/yellow]", "-", "-")
+            continue
+
+        ent = r["entidades"]
+        autores = list(ent.autores)
+        obras = list(ent.obras)
+        conceptos = list(ent.conceptos)
+        autores_todos.extend(autores)
+        todas = autores + obras + conceptos
+        if todas:
+            hay_entidades = True
+        fusion = fusionar_entidades(r["entidades_existentes"], todas)
+        if fusion != list(r["entidades_existentes"]):
+            pendientes += 1
+
+        tabla.add_row(
+            escape(nombre),
+            escape(", ".join(autores)) if autores else "-",
+            escape(", ".join(obras)) if obras else "-",
+            escape(", ".join(conceptos)) if conceptos else "-",
+        )
+
+        if apply:
+            try:
+                cambio = inyectar_entidades(r["ruta"], ent)
+                if cambio:
+                    actualizados += 1
+            except Exception as exc:
+                errores += 1
+                rich.print(f"[yellow]Aviso: {escape(nombre)}: {escape(str(exc))}[/yellow]")
+
+    rich.print(tabla)
+
+    if ignorados:
+        rich.print(f"[yellow]Aviso: {len(ignorados)} archivos de otras extensiones ignorados[/yellow]")
+
+    # script propuesto (solo autores, dedup, orden estable)
+    script_autores = fusionar_entidades([], autores_todos)
+    if script_autores:
+        rich.print("[yellow]Script propuesto (copiar y pegar):[/yellow]")
+        for autor in script_autores:
+            rich.print(f'oc generate profile --skip-existing "{escape(autor)}"')
+
+    if not hay_entidades and errores == 0:
+        rich.print("[yellow]No se detectaron entidades[/yellow]")
+        return
+
+    if not apply:
+        if pendientes:
+            rich.print(f"[yellow]Para aplicar: oc discover {escape(directorio)} --apply[/yellow]")
+            raise typer.Exit(1)
+        if errores:
+            raise typer.Exit(1)
+        if hay_entidades and pendientes == 0:
+            rich.print("[yellow]Aviso: sin cambios[/yellow]")
+            return
+        return
+
+    # apply
+    if actualizados == 0 and errores == 0:
+        rich.print("[yellow]Aviso: sin cambios[/yellow]")
+        return
+
+    rich.print(f"[green]✓ {actualizados} documentos actualizados[/green]")
+    if errores:
+        rich.print(f"[yellow]Aviso: {errores} archivos con errores[/yellow]")
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

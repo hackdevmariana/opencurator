@@ -32,6 +32,15 @@ Detecta documentos con el mismo hash_cuerpo y elimina los repetidos.
 Detecta pares de documentos con señales de relación sin usar el LLM.
 
 
+## `oc discover`
+
+Descubre Autores/Obras/Conceptos en Markdown y propone perfiles (copiloto).
+
+Por defecto analiza y muestra una tabla + un script para copiar; nunca
+crea perfiles. Con --apply inyecta las entidades en el frontmatter
+preservando el cuerpo byte a byte.
+
+
 ## `oc enrich-profiles`
 
 Actualiza las referencias de los perfiles desde el corpus de documentos.

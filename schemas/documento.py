@@ -110,6 +110,7 @@ class DocumentoMetadata(BaseModel):
     resumen: Optional[str] = None
     autor: Optional[List[str]] = None
     conceptos: List[str] = Field(default_factory=list)
+    entidades: List[str] = Field(default_factory=list)
     relaciones: List[Relacion] = Field(default_factory=list)
 
     # Criterion (curator-authored normative document: preference, obligation,
