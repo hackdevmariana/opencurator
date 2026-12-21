@@ -1,5 +1,7 @@
 # OpenCurator (`oc`)
 
+🌐 [English](README.md) | [Español](README.es.md)
+
 > Transforma documentos brutos en conocimiento estructurado, verificable y soberano.
 
 OpenCurator es un conjunto de herramientas CLI diseñado para ingerir, enriquecer y validar documentos con el fin de construir bases de conocimiento auditables e impulsadas por LLM (LLM Wikis). Hace cumplir una trazabilidad estricta y separa la generación de IA de la curación humana, asegurando que mantengas el control absoluto de tu infraestructura intelectual.
