@@ -159,6 +159,7 @@ Clasifica archivos PDF/MD/TXT con el LLM para revisión previa a la ingesta.
 Por defecto muestra una tabla propuesta sin mover nada; --apply crea
 triage/<categoria>/ y mueve los archivos. Los errores por archivo se
 reportan como Desconocido en triage/errores/ sin abortar el lote.
+Con --min-pages/--max-pages filtra por páginas antes del LLM.
 
 
 ## `oc unpack`

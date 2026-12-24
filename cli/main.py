@@ -3135,17 +3135,35 @@ def triage(
     apply: bool = typer.Option(
         False, "--apply", help="Mover los archivos a triage/<categoria>/ (dry-run por defecto)"
     ),
+    min_pages: Optional[int] = typer.Option(
+        None, "--min-pages", help="Mínimo de páginas para pasar el filtro (inclusivo)"
+    ),
+    max_pages: Optional[int] = typer.Option(
+        None, "--max-pages", help="Máximo de páginas para pasar el filtro (inclusivo)"
+    ),
 ) -> None:
     """Clasifica archivos PDF/MD/TXT con el LLM para revisión previa a la ingesta.
 
     Por defecto muestra una tabla propuesta sin mover nada; --apply crea
     triage/<categoria>/ y mueve los archivos. Los errores por archivo se
     reportan como Desconocido en triage/errores/ sin abortar el lote.
+    Con --min-pages/--max-pages filtra por páginas antes del LLM.
     """
+    import json as _json
+    from datetime import datetime, timezone
+
     from core.classification.triage import (
         CATEGORIA_ERROR,
         clasificar_archivo,
         extraer_texto,
+    )
+    from core.page_filter import (
+        DECISION_ACEPTADO,
+        DECISION_DEMASIADO_CORTO,
+        DECISION_DEMASIADO_LARGO,
+        DECISION_DESCONOCIDO,
+        evaluar_filtro_paginas,
+        validar_limites_paginas,
     )
 
     base = Path(directorio)
@@ -3154,8 +3172,8 @@ def triage(
     if not base.is_dir():
         raise ValueError(f"'{directorio}' no es un directorio.")
 
-    config = load_config()
-    llm = crear_llm(config)
+    validar_limites_paginas(min_pages, max_pages)
+    filtro_activo = min_pages is not None or max_pages is not None
 
     extensiones = {".pdf", ".md", ".txt"}
     archivos = sorted(
@@ -3169,6 +3187,27 @@ def triage(
         if ruta.is_file() and ruta.suffix.lower() not in extensiones
     ]
 
+    # pase de filtro de páginas (determinista, antes del LLM)
+    decisiones: dict[Path, object] = {}
+    if filtro_activo:
+        for ruta in archivos:
+            decisiones[ruta] = evaluar_filtro_paginas(ruta, min_pages, max_pages)
+
+    necesita_llm = (not filtro_activo) or any(
+        getattr(decisiones[r], "decision") in (DECISION_ACEPTADO, DECISION_DESCONOCIDO)
+        for r in archivos
+    ) if archivos else (not filtro_activo)
+
+    if not filtro_activo:
+        # compatibilidad: config requerida como antes (incluso sin archivos)
+        config = load_config()
+        llm = crear_llm(config)
+    elif necesita_llm:
+        config = load_config()
+        llm = crear_llm(config)
+    else:
+        llm = None
+
     if not archivos:
         rich.print("[yellow]No hay archivos para clasificar[/yellow]")
         if ignorados:
@@ -3179,61 +3218,119 @@ def triage(
 
     tabla = Table(title=f"Triage de {base.name}")
     tabla.add_column("Archivo", style="white")
+    if filtro_activo:
+        tabla.add_column("Páginas", style="white")
     tabla.add_column("Categoría propuesta", style="cyan")
     tabla.add_column("Destino", style="green")
 
-    # clasificación (paso lento)
+    # clasificación (paso lento, solo los que llegan al LLM)
     resultados: list[dict] = []
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        console=rich.get_console(),
-    ) as progreso:
-        tarea = progreso.add_task("Clasificando", total=len(archivos))
-        for ruta in archivos:
-            progreso.update(tarea, description=f"Clasificando {ruta.name}")
-            try:
-                texto = extraer_texto(ruta)
-                clasificacion = clasificar_archivo(texto, llm)
-                resultados.append(
-                    {
-                        "ruta": ruta,
-                        "nombre": ruta.name,
+    a_clasificar = [
+        ruta for ruta in archivos
+        if not filtro_activo or getattr(decisiones[ruta], "decision") in (DECISION_ACEPTADO, DECISION_DESCONOCIDO)
+    ]
+
+    clasificaciones: dict[Path, dict] = {}
+    if a_clasificar and llm is not None:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            console=rich.get_console(),
+        ) as progreso:
+            tarea = progreso.add_task("Clasificando", total=len(a_clasificar))
+            for ruta in a_clasificar:
+                progreso.update(tarea, description=f"Clasificando {ruta.name}")
+                try:
+                    texto = extraer_texto(ruta)
+                    clasificacion = clasificar_archivo(texto, llm)
+                    clasificaciones[ruta] = {
                         "categoria": clasificacion.categoria,
                         "confianza": clasificacion.confianza,
                         "error": None,
                     }
-                )
-            except Exception as exc:
-                resultados.append(
-                    {
-                        "ruta": ruta,
-                        "nombre": ruta.name,
+                except Exception as exc:
+                    clasificaciones[ruta] = {
                         "categoria": CATEGORIA_ERROR,
                         "confianza": "baja",
                         "error": str(exc),
                     }
-                )
-            progreso.advance(tarea)
+                progreso.advance(tarea)
+
+    for ruta in archivos:
+        nombre = ruta.name
+        decision = decisiones.get(ruta)
+        if filtro_activo and decision is not None and decision.decision in (DECISION_DEMASIADO_CORTO, DECISION_DEMASIADO_LARGO):
+            resultados.append({
+                "ruta": ruta,
+                "nombre": nombre,
+                "paginas": decision.paginas,
+                "categoria": "Rechazado (demasiado corto)" if decision.decision == DECISION_DEMASIADO_CORTO else "Rechazado (demasiado largo)",
+                "confianza": "",
+                "error": None,
+                "rechazado_paginas": True,
+                "motivo": decision.motivo,
+                "desconocido_paginas": False,
+            })
+        else:
+            info = clasificaciones.get(ruta, {
+                "categoria": CATEGORIA_ERROR,
+                "confianza": "baja",
+                "error": "No se pudo clasificar (LLM no disponible).",
+            })
+            resultados.append({
+                "ruta": ruta,
+                "nombre": nombre,
+                "paginas": getattr(decision, "paginas", None) if decision is not None else None,
+                "categoria": info["categoria"],
+                "confianza": info["confianza"],
+                "error": info["error"],
+                "rechazado_paginas": False,
+                "motivo": None,
+                "desconocido_paginas": filtro_activo and decision is not None and decision.decision == DECISION_DESCONOCIDO,
+            })
 
     errores = 0
     clasificados = 0
+    rechazados_cortos = 0
+    rechazados_largos = 0
+    desconocidos_paginas = 0
+    aceptados_paginas = 0
+    movimientos_pendientes = 0
+
     for r in resultados:
         nombre = r["nombre"]
         categoria = r["categoria"]
         confianza = r["confianza"]
         es_error = r["error"] is not None
-        if es_error:
-            errores += 1
+        rechazado = r["rechazado_paginas"]
+        desconocido = r["desconocido_paginas"]
 
-        carpeta = "errores" if es_error else categoria
+        if rechazado:
+            carpeta = "_rejected"
+            if r["motivo"] == "rechazado_demasiado_corto":
+                rechazados_cortos += 1
+            else:
+                rechazados_largos += 1
+        elif es_error:
+            errores += 1
+            carpeta = "errores"
+        else:
+            carpeta = categoria
+            if filtro_activo:
+                aceptados_paginas += 1
+
+        if desconocido:
+            desconocidos_paginas += 1
+
         destino_dir = base / "triage" / carpeta
         destino = destino_dir / nombre
         destino_mostrado = str(Path("triage") / carpeta)
 
-        if confianza == "baja" and not es_error:
+        if rechazado:
+            cat_celda = f"[yellow]{escape(categoria)}[/yellow]"
+        elif confianza == "baja" and not es_error:
             cat_celda = f"[yellow]{escape(categoria)} ⚠️ baja[/yellow]"
         elif es_error:
             cat_celda = f"[yellow]{escape(categoria)}[/yellow]"
@@ -3241,23 +3338,61 @@ def triage(
             cat_celda = escape(categoria)
 
         estado_destino = destino_mostrado
+        movido = False
         if apply:
             if destino.exists():
                 estado_destino = "[yellow]⚠️ Destino existe[/yellow]"
             else:
                 destino_dir.mkdir(parents=True, exist_ok=True)
                 r["ruta"].rename(destino)
-                if not es_error:
+                movido = True
+                if rechazado:
+                    # log JSONL solo en movimiento exitoso de rechazo
+                    log_dir = base / "_meta"
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    entrada = {
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "archivo": nombre,
+                        "paginas": r["paginas"],
+                        "motivo": r["motivo"],
+                        "min_pages": min_pages,
+                        "max_pages": max_pages,
+                        "destino": str(Path("triage") / "_rejected" / nombre),
+                    }
+                    with (log_dir / "triage_page_filter.jsonl").open("a", encoding="utf-8") as fh:
+                        fh.write(_json.dumps(entrada, ensure_ascii=False) + "\n")
+                elif not es_error:
                     clasificados += 1
         else:
+            movimientos_pendientes += 1
             if destino.exists():
                 estado_destino = f"{destino_mostrado} [yellow](ya existe)[/yellow]"
 
-        tabla.add_row(escape(nombre), cat_celda, estado_destino)
+        if filtro_activo:
+            paginas_celda = "desconocido" if desconocido else str(r["paginas"])
+            tabla.add_row(escape(nombre), paginas_celda, cat_celda, estado_destino)
+        else:
+            tabla.add_row(escape(nombre), cat_celda, estado_destino)
+
+        if desconocido:
+            rich.print(
+                f"[yellow]Aviso: {escape(nombre)}: páginas desconocidas; se omite el filtro de páginas[/yellow]"
+            )
+        if rechazado:
+            motivo_txt = "demasiado corto" if r["motivo"] == "rechazado_demasiado_corto" else "demasiado largo"
+            rich.print(
+                f"[yellow]Rechazado: {escape(nombre)} ({r['paginas']} páginas, {motivo_txt})[/yellow]"
+            )
         if es_error:
             rich.print(f"[yellow]Aviso: {escape(nombre)}: {escape(str(r['error']))}[/yellow]")
 
     rich.print(tabla)
+
+    if filtro_activo:
+        rich.print(f"Aceptados por páginas: {aceptados_paginas}")
+        rich.print(f"Rechazados por ser demasiado cortos: {rechazados_cortos}")
+        rich.print(f"Rechazados por ser demasiado largos: {rechazados_largos}")
+        rich.print(f"Páginas desconocidas (pasan con aviso): {desconocidos_paginas}")
 
     if ignorados:
         rich.print(
@@ -3265,10 +3400,12 @@ def triage(
         )
 
     if not apply:
-        rich.print(
-            f"[yellow]Para aplicar: oc triage {escape(directorio)} --apply[/yellow]"
-        )
-        raise typer.Exit(1)
+        if movimientos_pendientes:
+            rich.print(
+                f"[yellow]Para aplicar: oc triage {escape(directorio)} --apply[/yellow]"
+            )
+            raise typer.Exit(1)
+        return
 
     rich.print(f"[green]✓ {clasificados} archivos clasificados[/green]")
     if errores:
