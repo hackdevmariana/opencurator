@@ -148,7 +148,7 @@ def _manejar_errores(func: Callable) -> Callable:
         try:
             return func(*args, **kwargs)
         except (OSError, ValidationError, ValueError) as exc:
-            mensaje = " ".join(str(exc).split())
+            mensaje = str(exc)
             rich.print(f"[red]Error:[/red] {mensaje}")
             raise typer.Exit(code=2) from None
 
@@ -3806,7 +3806,11 @@ def queue_clear(
     activos = [nombre for nombre, activo in modos if activo]
     if len(activos) != 1:
         raise ValueError(
-            "Debes indicar exactamente un modo: --all, --processed o --errors."
+            "oc queue clear requiere un flag explícito.\n"
+            "Opciones:\n"
+            "  --all         Elimina todos los ítems de la cola\n"
+            "  --processed   Elimina solo ítems procesados/ya_existe\n"
+            "  --errors      Elimina solo ítems en estado error"
         )
 
     items = leer_items()
