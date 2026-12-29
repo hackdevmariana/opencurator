@@ -629,6 +629,9 @@ app.add_typer(export_app, name="export")
 import_app = typer.Typer(help="Importar artefactos compartidos a la wiki.")
 app.add_typer(import_app, name="import")
 
+queue_app = typer.Typer(help="Gestionar la cola de intenciones (_meta/queue.md).")
+app.add_typer(queue_app, name="queue")
+
 
 @export_app.command("obsidian")
 @_manejar_errores
@@ -3598,6 +3601,160 @@ def discover(
     rich.print(f"[green]✓ {actualizados} documentos actualizados[/green]")
     if errores:
         rich.print(f"[yellow]Aviso: {errores} archivos con errores[/yellow]")
+        raise typer.Exit(1)
+
+
+# --- Cola de intenciones (oc queue) ---
+# Spec: openspec/changes/add-queue-command/specs/cli-layer/spec.md
+
+
+def _validar_proyecto_queue() -> None:
+    if not Path(META).is_dir():
+        raise FileNotFoundError(f"No se encontró '{META}/'. Ejecuta 'oc init' primero.")
+
+
+def _tabla_queue(items: list, titulo: str) -> Table:
+    tabla = Table(title=titulo)
+    tabla.add_column("Tipo", style="cyan")
+    tabla.add_column("Entidad", style="white")
+    tabla.add_column("Estado", style="magenta")
+    tabla.add_column("Contexto", style="dim")
+    tabla.add_column("Resultado", style="green")
+    for item in items:
+        resultado = (
+            item.metas.get("borrador")
+            or item.metas.get("candidatos")
+            or item.metas.get("detalle")
+            or "-"
+        )
+        tabla.add_row(
+            escape(item.tipo),
+            escape(item.entidad),
+            escape(item.estado),
+            escape(item.contexto or "-"),
+            escape(resultado),
+        )
+    return tabla
+
+
+@queue_app.command("add")
+@_manejar_errores
+def queue_add(
+    entidad: str = typer.Argument(..., help="Nombre de la entidad a añadir"),
+    tipo: str = typer.Option("autor", "--tipo", help="autor | obra | concepto"),
+    contexto: Optional[str] = typer.Option(None, "--contexto", help="Contexto del curador"),
+    autor: Optional[str] = typer.Option(None, "--autor", help="Autor de la obra (solo --tipo obra)"),
+) -> None:
+    """Añade una entidad pendiente a _meta/queue.md."""
+    from core.queue import añadir_item
+
+    _validar_proyecto_queue()
+    resultado = añadir_item(
+        tipo=tipo, entidad=entidad, contexto=contexto, autor=autor
+    )
+    if resultado.duplicado:
+        rich.print(f"[yellow]Aviso: ya existe en la cola: {escape(resultado.linea)}[/yellow]")
+        return
+    rich.print(f"[green]✓ Añadido a la cola:[/green] {escape(resultado.linea)}")
+
+
+@queue_app.command("list")
+@_manejar_errores
+def queue_list() -> None:
+    """Muestra los ítems de la cola con su estado y resultado."""
+    from core.queue import leer_items
+
+    _validar_proyecto_queue()
+    items = leer_items()
+    if not items:
+        rich.print("[yellow]No hay items en la cola.[/yellow]")
+        return
+    rich.print(_tabla_queue(items, "Cola de intenciones"))
+
+
+@queue_app.command("process")
+@_manejar_errores
+def queue_process(
+    apply: bool = typer.Option(
+        False, "--apply", help="Procesar pendientes con LLM (dry-run por defecto)"
+    ),
+    no_input: bool = typer.Option(
+        False, "--no-input", help="No pedir entrada: ambigüedad → necesita_clarificación"
+    ),
+    no_compliance: bool = typer.Option(
+        False, "--no-compliance", help="Omitir el comentario HTML de cumplimiento"
+    ),
+) -> None:
+    """Procesa la cola (dry-run sin LLM/config; --apply genera borradores)."""
+    from core.queue import leer_items, procesar_cola
+
+    _validar_proyecto_queue()
+    items = leer_items()
+    pendientes = [item for item in items if item.estado == "pendiente"]
+
+    if not apply:
+        if not pendientes:
+            rich.print("[yellow]No hay elementos pendientes en la cola.[/yellow]")
+            return
+        rich.print(_tabla_queue(pendientes, "Dry-run: pendientes en la cola"))
+        rich.print("[yellow]Para aplicar: oc queue process --apply[/yellow]")
+        raise typer.Exit(1)
+
+    try:
+        config = load_config()
+    except FileNotFoundError as exc:
+        raise ValueError(
+            "No se encontró 'config.yaml'. Ejecuta 'oc setup' para configurar el LLM."
+        ) from exc
+
+    interactivo = sys.stdin.isatty() and not no_input
+
+    def _elegir_candidato(entidad: str, candidatos: list[str]) -> Optional[str]:
+        rich.print(f"[yellow]Ambigüedad para '{escape(entidad)}'. Candidatos:[/yellow]")
+        for numero, candidato in enumerate(candidatos, 1):
+            rich.print(f"  {numero}. {escape(candidato)}")
+        respuesta = Prompt.ask(
+            "Elige el número de candidato (o 's' para omitir)", default="s"
+        ).strip()
+        if respuesta.lower() in ("s", "skip", ""):
+            return None
+        try:
+            indice = int(respuesta)
+        except ValueError:
+            return None
+        return candidatos[indice - 1] if 1 <= indice <= len(candidatos) else None
+
+    llm = crear_llm(config)
+    resultado = procesar_cola(
+        llm=llm,
+        framework=config.compliance.framework,
+        custom_notice=config.compliance.custom_notice,
+        no_compliance=no_compliance,
+        no_input=no_input,
+        interactivo=interactivo,
+        elegir_candidato=_elegir_candidato if interactivo else None,
+    )
+    if not resultado.items:
+        rich.print("[yellow]No hay elementos pendientes en la cola.[/yellow]")
+        return
+
+    rich.print(_tabla_queue(leer_items(), "Cola de intenciones"))
+    for item in resultado.items:
+        if item.aviso:
+            rich.print(f"[yellow]Aviso: {escape(item.aviso)}[/yellow]")
+    if resultado.procesados:
+        rich.print(f"[green]✓ {resultado.procesados} borrador(es) generados o vinculados[/green]")
+    if resultado.ya_existe:
+        rich.print(f"[yellow]Aviso: {resultado.ya_existe} entidad(es) ya existían[/yellow]")
+    if resultado.clarificaciones:
+        rich.print(
+            f"[yellow]Aviso: {resultado.clarificaciones} requieren clarificación[/yellow]"
+        )
+    if resultado.errores:
+        rich.print(
+            f"[yellow]Aviso: {resultado.errores} elemento(s) con error "
+            "(ver _meta/queue_drafts/errors/)[/yellow]"
+        )
         raise typer.Exit(1)
 
 

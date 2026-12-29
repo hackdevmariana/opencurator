@@ -96,6 +96,11 @@ Limpia saltos de línea artificiales y numeración de páginas.
 Añade una nota a un documento delegando en core.query.
 
 
+## `oc queue`
+
+Gestionar la cola de intenciones (_meta/queue.md).
+
+
 ## `oc remove`
 
 Elimina un documento manteniendo la integridad del grafo.

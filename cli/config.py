@@ -4,9 +4,10 @@ Spec: openspec/changes/add-cli-setup/specs/cli-layer/spec.md
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 CONFIG_FILENAME = "config.yaml"
 
@@ -55,6 +56,30 @@ class LLMConfig(BaseModel):
         return self
 
 
+class ComplianceConfig(BaseModel):
+    """Aviso de cumplimiento para borradores de ``oc queue process --apply``.
+
+    Spec: openspec/changes/add-queue-command/specs/core-queue/spec.md
+    """
+
+    model_config = {"extra": "forbid"}
+
+    framework: Literal["none", "fjhsb", "custom"] = "none"
+    custom_notice: str | None = None
+
+    @model_validator(mode="after")
+    def validar_custom(self) -> "ComplianceConfig":
+        if self.framework == "custom":
+            if not self.custom_notice or not self.custom_notice.strip():
+                raise ValueError(
+                    "'compliance.custom_notice' es obligatorio y no puede estar vacío "
+                    "cuando framework es 'custom'"
+                )
+            if "-->" in self.custom_notice:
+                raise ValueError("'compliance.custom_notice' no puede contener '-->'")
+        return self
+
+
 class AppConfig(BaseModel):
     """Root model of config.yaml."""
 
@@ -63,6 +88,12 @@ class AppConfig(BaseModel):
     version: str = "1.0"
     llm: LLMConfig
     curador: str | None = None  # default verifier slug for ``oc verify``
+    compliance: ComplianceConfig = Field(default_factory=ComplianceConfig)
+
+    @field_validator("compliance", mode="before")
+    @classmethod
+    def compliance_vacio_a_default(cls, valor: object) -> object:
+        return ComplianceConfig() if valor is None else valor
 
 
 def crear_config(ruta: str) -> Path:
