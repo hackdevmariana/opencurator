@@ -210,6 +210,20 @@ def test_list_muestra_estados_y_resultados_sin_config(runner, proyecto, monkeypa
     r = runner.invoke(app, ["queue", "list"])
 
     assert r.exit_code == 0
+    # 6 columnas: # (índice 1-based), Tipo, Entidad, Estado, Contexto, Resultado
+    lineas_tabla = [
+        linea for linea in r.output.splitlines() if linea.startswith(("│", "┃"))
+    ]
+    cabecera = lineas_tabla[0]
+    posiciones = [
+        cabecera.index(nombre)
+        for nombre in ("#", "Tipo", "Entidad", "Estado", "Contexto", "Resultado")
+    ]
+    assert posiciones == sorted(posiciones)
+    filas = [linea for linea in lineas_tabla if linea.startswith("│")]
+    assert len(filas) == 5
+    for numero, fila in enumerate(filas, 1):
+        assert fila.strip().startswith(f"│ {numero} ")
     for esperado in (
         "autor",
         "Ada",
@@ -538,3 +552,243 @@ def test_edge_framework_invalido_exit_2(runner, proyecto):
 
     assert r.exit_code == 2
     assert "Error:" in r.output
+
+
+# --- remove / clear ---
+# Spec: openspec/changes/add-queue-remove-clear/specs/cli-layer/spec.md
+
+
+def _simular_tty(monkeypatch) -> None:
+    """CliRunner sustituye sys.stdin: simulamos TTY solo en cli.main.sys."""
+    real_sys = sys
+
+    class _TtyStdin:
+        def isatty(self) -> bool:
+            return True
+
+    class _SysProxy:
+        stdin = _TtyStdin()
+
+        def __getattr__(self, nombre):
+            return getattr(real_sys, nombre)
+
+    monkeypatch.setattr("cli.main.sys", _SysProxy())
+
+
+def test_remove_elimina_indice_y_preserva_resto(runner, proyecto, monkeypatch):
+    _init(runner)
+    (proyecto / "config.yaml").unlink()
+    _parchear_llm(monkeypatch, FakeLLM(falla=True))
+    contenido = (
+        "# Cola de intenciones\n\n"
+        "- [ ] [autor] Ada\n"
+        "- [ ] [autor] David\n"
+        "- [ ] [concepto] Entropía\n"
+    )
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "remove", "2"])
+
+    assert r.exit_code == 0
+    assert "✓ Eliminado: [autor] David" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == (
+        "# Cola de intenciones\n\n"
+        "- [ ] [autor] Ada\n"
+        "- [ ] [concepto] Entropía\n"
+    )
+
+
+@pytest.mark.parametrize("indice", ["0", "99", "abc"])
+def test_remove_indice_invalido_exit_2(runner, proyecto, indice):
+    _init(runner)
+    contenido = "- [ ] [autor] Ada\n"
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "remove", indice])
+
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == contenido
+
+
+def test_remove_no_toca_borradores_ni_perfiles(runner, proyecto):
+    _init(runner)
+    _escribir_cola(proyecto, "- [ ] [autor] David\n")
+    borrador = proyecto / CARPETA_BORRADORES / "david.md"
+    perfil = proyecto / "_meta" / "perfiles" / "david.md"
+    for ruta in (borrador, perfil):
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text("CURADO\n", encoding="utf-8")
+
+    r = runner.invoke(app, ["queue", "remove", "1"])
+
+    assert r.exit_code == 0
+    assert borrador.read_text(encoding="utf-8") == "CURADO\n"
+    assert perfil.read_text(encoding="utf-8") == "CURADO\n"
+
+
+def test_clear_sin_flags_o_multiples_flags_exit_2(runner, proyecto):
+    _init(runner)
+    contenido = "- [ ] [autor] Ada\n"
+    _escribir_cola(proyecto, contenido)
+
+    for args in (["queue", "clear"], ["queue", "clear", "--processed", "--errors"]):
+        r = runner.invoke(app, args)
+        assert r.exit_code == 2
+        assert "Error:" in r.output
+        for flag in ("--all", "--processed", "--errors"):
+            assert flag in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == contenido
+
+
+def test_clear_processed_no_pide_confirmacion_y_preserva_resto(runner, proyecto, monkeypatch):
+    _init(runner)
+    (proyecto / "config.yaml").unlink()
+    _parchear_llm(monkeypatch, FakeLLM(falla=True))
+    hoy = date.today().isoformat()
+    contenido = (
+        "# Cola\n"
+        "- [ ] [autor] Ada\n"
+        f"- [x] [autor] David — procesado: {hoy} · borrador: _meta/queue_drafts/david.md\n"
+        f"- [x] [obra] El capital — estado: ya_existe · procesado: {hoy}\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: x\n"
+    )
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "clear", "--processed"])
+
+    assert r.exit_code == 0
+    assert "✓ 2 ítem(s) eliminados" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == (
+        "# Cola\n"
+        "- [ ] [autor] Ada\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: x\n"
+    )
+
+
+def test_clear_errors_solo_elimina_errores(runner, proyecto):
+    _init(runner)
+    _escribir_cola(
+        proyecto,
+        "- [ ] [autor] Ada\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: JSON inválido\n",
+    )
+
+    r = runner.invoke(app, ["queue", "clear", "--errors"])
+
+    assert r.exit_code == 0
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == "- [ ] [autor] Ada\n"
+
+
+def test_clear_all_tty_aceptado_muestra_total_y_pendientes(runner, proyecto, monkeypatch):
+    _init(runner)
+    _simular_tty(monkeypatch)
+    hoy = date.today().isoformat()
+    _escribir_cola(
+        proyecto,
+        "# Cola\n"
+        "- [ ] [autor] Ada\n"
+        "- [ ] [autor] David\n"
+        "- [ ] [concepto] Entropía\n"
+        f"- [x] [obra] El capital — procesado: {hoy} · borrador: _meta/queue_drafts/el-capital.md\n"
+        f"- [x] [autor] Murray — estado: ya_existe · procesado: {hoy}\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: x\n",
+    )
+
+    r = runner.invoke(app, ["queue", "clear", "--all"], input="y\n")
+
+    assert r.exit_code == 0
+    assert "Se eliminarán 6 ítems de la cola, incluidos 3 pendientes. ¿Continuar? (y/N)" in r.output
+    assert "✓ 6 ítem(s) eliminados" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == "# Cola\n"
+
+
+def test_clear_all_tty_declinado_no_escribe(runner, proyecto, monkeypatch):
+    _init(runner)
+    _simular_tty(monkeypatch)
+    contenido = "# Cola\n\n- [ ] [autor] Ada\n"
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "clear", "--all"], input="n\n")
+
+    assert r.exit_code == 0
+    assert "Cancelado. No se modificó la cola." in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == contenido
+
+
+def test_clear_all_sin_tty_sin_yes_exit_2(runner, proyecto):
+    _init(runner)
+    contenido = "- [ ] [autor] Ada\n"
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "clear", "--all"])
+
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+    assert "--yes" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == contenido
+
+
+def test_clear_all_con_yes_sin_tty(runner, proyecto):
+    _init(runner)
+    _escribir_cola(proyecto, "- [ ] [autor] Ada\n- [x] [autor] David — procesado: 2026-12-29 · borrador: _meta/queue_drafts/david.md\n")
+
+    r = runner.invoke(app, ["queue", "clear", "--all", "--yes"])
+
+    assert r.exit_code == 0
+    assert "✓ 2 ítem(s) eliminados" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == ""
+
+
+def test_clear_all_sin_pendientes_no_pide_confirmacion(runner, proyecto):
+    _init(runner)
+    _escribir_cola(
+        proyecto,
+        "# Cola\n"
+        "- [x] [autor] Ada — procesado: 2026-12-29 · borrador: _meta/queue_drafts/ada.md\n",
+    )
+
+    r = runner.invoke(app, ["queue", "clear", "--all"])
+
+    assert r.exit_code == 0
+    assert "✓ 1 ítem(s) eliminados" in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == "# Cola\n"
+
+
+def test_clear_nada_que_eliminar_amarillo_exit_0(runner, proyecto):
+    _init(runner)
+    contenido = "- [ ] [autor] Ada\n"
+    _escribir_cola(proyecto, contenido)
+
+    r = runner.invoke(app, ["queue", "clear", "--errors"])
+
+    assert r.exit_code == 0
+    assert "No hay items que eliminar." in r.output
+    assert (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8") == contenido
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["queue", "remove", "1"],
+        ["queue", "clear", "--processed"],
+    ],
+)
+def test_remove_clear_linea_malformada_exit_2(runner, proyecto, args):
+    _init(runner)
+    _escribir_cola(proyecto, "- [ ] [autor] Ada\nesto no es válido\n")
+
+    r = runner.invoke(app, args)
+
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+    assert "Línea 2" in r.output
+
+
+@pytest.mark.parametrize("args", [["queue", "remove", "1"], ["queue", "clear", "--all", "--yes"]])
+def test_remove_clear_proyecto_no_inicializado_exit_2(runner, proyecto, args):
+    r = runner.invoke(app, args)
+
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+    assert "oc init" in r.output

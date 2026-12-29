@@ -1,6 +1,7 @@
 """Tests de core.queue.
 
 Spec: openspec/changes/add-queue-command/specs/core-queue/spec.md
+Spec: openspec/changes/add-queue-remove-clear/specs/core-queue/spec.md
 """
 
 from __future__ import annotations
@@ -18,9 +19,12 @@ from core.queue import (
     CARPETA_BORRADORES,
     CARPETA_ERRORES,
     ErrorInfraestructuraLLM,
+    META_PERFILES,
     añadir_item,
     clave_entidad,
+    eliminar_item,
     leer_items,
+    limpiar_cola,
     perfil_existe,
     procesar_cola,
     renderizar_aviso,
@@ -402,3 +406,129 @@ def test_procesar_cola_no_compliance_y_custom(tmp_path: Path) -> None:
     cuerpo = _cuerpo_de_borrador(borrador)
     assert "<!--" not in cuerpo
     assert cuerpo.startswith("## Resumen\n")
+
+
+# --- Eliminación y limpieza ---
+# Spec: openspec/changes/add-queue-remove-clear/specs/core-queue/spec.md
+
+
+@pytest.mark.parametrize("indice", [0, -1, 3, 99])
+def test_eliminar_item_indice_fuera_de_rango(tmp_path: Path, indice: int) -> None:
+    contenido = "# Cola\n\n- [ ] [autor] Ada\n- [ ] [autor] David\n"
+    ruta = _escribir_cola(tmp_path, contenido)
+
+    with pytest.raises(ValueError, match="fuera de rango"):
+        eliminar_item(tmp_path, indice)
+
+    assert ruta.read_text(encoding="utf-8") == contenido
+
+
+def test_eliminar_item_respeta_indice_1_based_y_preserva_byte_a_byte(tmp_path: Path) -> None:
+    contenido = (
+        "# Cola de intenciones\n"
+        "\n"
+        "# comentario uno\n"
+        "- [ ] [autor] Ada\n"
+        "\n"
+        "- [x] [autor] David — procesado: 2026-12-29 · borrador: _meta/queue_drafts/david.md\n"
+        "# comentario dos\n"
+        "- [ ] [concepto] Entropía\n"
+    )
+    ruta = _escribir_cola(tmp_path, contenido)
+
+    eliminado = eliminar_item(tmp_path, 2)
+
+    assert eliminado.entidad == "David"
+    assert ruta.read_text(encoding="utf-8") == (
+        "# Cola de intenciones\n"
+        "\n"
+        "# comentario uno\n"
+        "- [ ] [autor] Ada\n"
+        "\n"
+        "# comentario dos\n"
+        "- [ ] [concepto] Entropía\n"
+    )
+    assert [i.entidad for i in leer_items(tmp_path)] == ["Ada", "Entropía"]
+
+
+def test_eliminar_item_no_toca_borradores_ni_perfiles(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "# Cola\n\n- [ ] [autor] David\n")
+    borrador = tmp_path / CARPETA_BORRADORES / "david.md"
+    error = tmp_path / CARPETA_ERRORES / "david.md"
+    perfil = tmp_path / META_PERFILES / "david.md"
+    for ruta in (borrador, error, perfil):
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text("CONTENIDO CURADO\n", encoding="utf-8")
+
+    eliminar_item(tmp_path, 1)
+
+    assert (tmp_path / ARCHIVO_COLA).read_text(encoding="utf-8") == "# Cola\n\n"
+    for ruta in (borrador, error, perfil):
+        assert ruta.read_text(encoding="utf-8") == "CONTENIDO CURADO\n"
+
+
+def test_limpiar_cola_filtra_por_estado_y_preserva_no_objetivo(tmp_path: Path) -> None:
+    contenido = (
+        "# Cola\n"
+        "# comentario\n"
+        "- [ ] [autor] Ada\n"
+        "- [x] [autor] David — procesado: 2026-12-29 · borrador: _meta/queue_drafts/david.md\n"
+        "- [x] [obra] El capital — estado: ya_existe · procesado: 2026-12-29\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: JSON inválido\n"
+        "- [ ] [autor] Murray — estado: necesita_clarificación · candidatos: Charles Murray, Murray Rothbard\n"
+    )
+    ruta = _escribir_cola(tmp_path, contenido)
+
+    eliminados = limpiar_cola(tmp_path, ("procesado", "ya_existe"))
+
+    assert eliminados == 2
+    assert ruta.read_text(encoding="utf-8") == (
+        "# Cola\n"
+        "# comentario\n"
+        "- [ ] [autor] Ada\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: JSON inválido\n"
+        "- [ ] [autor] Murray — estado: necesita_clarificación · candidatos: Charles Murray, Murray Rothbard\n"
+    )
+
+
+def test_limpiar_cola_errores_y_all(tmp_path: Path) -> None:
+    contenido = (
+        "- [ ] [autor] Ada\n"
+        "- [ ] [concepto] Foo — estado: error · detalle: JSON inválido\n"
+    )
+    ruta = _escribir_cola(tmp_path, contenido)
+
+    assert limpiar_cola(tmp_path, ("error",)) == 1
+    assert ruta.read_text(encoding="utf-8") == "- [ ] [autor] Ada\n"
+    assert limpiar_cola(tmp_path) == 1
+    assert ruta.read_text(encoding="utf-8") == ""
+
+
+def test_limpiar_cola_sin_coincidencias_no_escribe(tmp_path: Path) -> None:
+    contenido = "# Cola\n\n- [ ] [autor] Ada\n"
+    ruta = _escribir_cola(tmp_path, contenido)
+
+    assert limpiar_cola(tmp_path, ("error",)) == 0
+    assert ruta.read_text(encoding="utf-8") == contenido
+
+
+def test_limpiar_cola_no_toca_borradores_ni_perfiles(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "- [x] [autor] David — procesado: 2026-12-29 · borrador: _meta/queue_drafts/david.md\n")
+    borrador = tmp_path / CARPETA_BORRADORES / "david.md"
+    perfil = tmp_path / META_PERFILES / "david.md"
+    for ruta in (borrador, perfil):
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text("CURADO\n", encoding="utf-8")
+
+    assert limpiar_cola(tmp_path, ("procesado", "ya_existe")) == 1
+
+    assert (tmp_path / ARCHIVO_COLA).read_text(encoding="utf-8") == ""
+    assert borrador.read_text(encoding="utf-8") == "CURADO\n"
+    assert perfil.read_text(encoding="utf-8") == "CURADO\n"
+
+
+def test_limpiar_cola_estado_invalido(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "- [ ] [autor] Ada\n")
+
+    with pytest.raises(ValueError, match="Estado"):
+        limpiar_cola(tmp_path, ("inexistente",))

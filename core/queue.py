@@ -441,6 +441,65 @@ def añadir_item(
     return ResultadoAdd(duplicado=False, linea=linea_serializada, creado=creado)
 
 
+def _indice_a_fila(estado: _EstadoLineas, indice: int) -> int:
+    """Convierte el índice 1-based de ``list`` al índice de ``estado.lineas``."""
+    filas = sorted(estado.items)
+    if indice <= 0 or indice > len(filas):
+        raise ValueError(
+            f"Índice {indice} fuera de rango (la cola tiene {len(filas)} ítem(s))."
+        )
+    return filas[indice - 1]
+
+
+def eliminar_item(ruta_proyecto: Path = Path("."), indice: int = 0) -> ItemCola:
+    """Elimina el ítem en la posición 1-based de ``list``.
+
+    Spec: openspec/changes/add-queue-remove-clear/specs/core-queue/spec.md
+    Preserva byte-stable el header, comentarios, blancos y líneas no objetivo.
+    Nunca elimina borradores ni perfiles.
+    """
+    ruta = ruta_proyecto / ARCHIVO_COLA
+    estado = _leer_estado_lineas(ruta)
+    fila = _indice_a_fila(estado, indice)
+    item = estado.items[fila]
+    del estado.lineas[fila]
+    _escribir_estado(ruta, estado)
+    return item
+
+
+def limpiar_cola(
+    ruta_proyecto: Path = Path("."),
+    estados: Optional[Sequence[str]] = None,
+) -> int:
+    """Elimina los ítems cuyo estado pertenece a ``estados`` (``None`` = todos).
+
+    Spec: openspec/changes/add-queue-remove-clear/specs/core-queue/spec.md
+    Devuelve el número de líneas eliminadas; si no hay coincidencias no escribe.
+    """
+    if estados is not None:
+        invalidos = [estado for estado in estados if estado not in ESTADOS_COLA]
+        if invalidos:
+            raise ValueError(
+                f"Estado(s) inválido(s): {', '.join(invalidos)}; "
+                f"válidos: {', '.join(ESTADOS_COLA)}"
+            )
+    ruta = ruta_proyecto / ARCHIVO_COLA
+    estado = _leer_estado_lineas(ruta)
+    objetivo = set(estados) if estados is not None else set(ESTADOS_COLA)
+    a_borrar = {
+        fila
+        for fila, item in estado.items.items()
+        if item.estado in objetivo
+    }
+    if not a_borrar:
+        return 0
+    estado.lineas = [
+        linea for indice, linea in enumerate(estado.lineas) if indice not in a_borrar
+    ]
+    _escribir_estado(ruta, estado)
+    return len(a_borrar)
+
+
 # --- Detección de perfiles existentes (normalización compartida) ---
 
 

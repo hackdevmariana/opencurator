@@ -38,7 +38,7 @@ from pydantic import ValidationError
 from rich.console import Group
 from rich.markup import escape
 from rich.panel import Panel
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -3606,6 +3606,7 @@ def discover(
 
 # --- Cola de intenciones (oc queue) ---
 # Spec: openspec/changes/add-queue-command/specs/cli-layer/spec.md
+# Spec: openspec/changes/add-queue-remove-clear/specs/cli-layer/spec.md
 
 
 def _validar_proyecto_queue() -> None:
@@ -3613,14 +3614,16 @@ def _validar_proyecto_queue() -> None:
         raise FileNotFoundError(f"No se encontró '{META}/'. Ejecuta 'oc init' primero.")
 
 
-def _tabla_queue(items: list, titulo: str) -> Table:
+def _tabla_queue(items: list, titulo: str, indices: Optional[list[int]] = None) -> Table:
     tabla = Table(title=titulo)
+    tabla.add_column("#", style="dim")
     tabla.add_column("Tipo", style="cyan")
     tabla.add_column("Entidad", style="white")
     tabla.add_column("Estado", style="magenta")
     tabla.add_column("Contexto", style="dim")
     tabla.add_column("Resultado", style="green")
-    for item in items:
+    numeros = indices if indices is not None else list(range(1, len(items) + 1))
+    for numero, item in zip(numeros, items):
         resultado = (
             item.metas.get("borrador")
             or item.metas.get("candidatos")
@@ -3628,6 +3631,7 @@ def _tabla_queue(items: list, titulo: str) -> Table:
             or "-"
         )
         tabla.add_row(
+            str(numero),
             escape(item.tipo),
             escape(item.entidad),
             escape(item.estado),
@@ -3696,7 +3700,12 @@ def queue_process(
         if not pendientes:
             rich.print("[yellow]No hay elementos pendientes en la cola.[/yellow]")
             return
-        rich.print(_tabla_queue(pendientes, "Dry-run: pendientes en la cola"))
+        indices = [
+            numero
+            for numero, item in enumerate(items, 1)
+            if item.estado == "pendiente"
+        ]
+        rich.print(_tabla_queue(pendientes, "Dry-run: pendientes en la cola", indices))
         rich.print("[yellow]Para aplicar: oc queue process --apply[/yellow]")
         raise typer.Exit(1)
 
@@ -3756,6 +3765,79 @@ def queue_process(
             "(ver _meta/queue_drafts/errors/)[/yellow]"
         )
         raise typer.Exit(1)
+
+
+@queue_app.command("remove")
+@_manejar_errores
+def queue_remove(
+    indice: str = typer.Argument(..., help="Índice 1-based mostrado por 'oc queue list'"),
+) -> None:
+    """Elimina el ítem de la cola en el índice indicado."""
+    from core.queue import eliminar_item
+
+    _validar_proyecto_queue()
+    try:
+        numero = int(indice)
+    except ValueError as exc:
+        raise ValueError(
+            f"Índice inválido: '{indice}'. Usa un número entero positivo."
+        ) from exc
+    item = eliminar_item(indice=numero)
+    rich.print(
+        f"[green]✓ Eliminado: {escape('[' + item.tipo + ']')} {escape(item.entidad)}[/green]"
+    )
+
+
+@queue_app.command("clear")
+@_manejar_errores
+def queue_clear(
+    todo: bool = typer.Option(False, "--all", help="Eliminar todos los ítems"),
+    processed: bool = typer.Option(
+        False, "--processed", help="Eliminar ítems procesado o ya_existe"
+    ),
+    errors: bool = typer.Option(False, "--errors", help="Eliminar ítems en error"),
+    yes: bool = typer.Option(False, "--yes", help="Omitir confirmación de --all"),
+) -> None:
+    """Elimina ítems de la cola según el modo seleccionado."""
+    from core.queue import leer_items, limpiar_cola
+
+    _validar_proyecto_queue()
+    modos = [("--all", todo), ("--processed", processed), ("--errors", errors)]
+    activos = [nombre for nombre, activo in modos if activo]
+    if len(activos) != 1:
+        raise ValueError(
+            "Debes indicar exactamente un modo: --all, --processed o --errors."
+        )
+
+    items = leer_items()
+    if todo and not yes:
+        pendientes = sum(1 for item in items if item.estado == "pendiente")
+        if pendientes:
+            if not sys.stdin.isatty():
+                raise ValueError(
+                    "Se requiere confirmación en modo no interactivo; "
+                    "usa --yes para confirmar."
+                )
+            mensaje = (
+                f"Se eliminarán {len(items)} ítems de la cola, "
+                f"incluidos {pendientes} pendientes. ¿Continuar? (y/N)"
+            )
+            if not Confirm.ask(mensaje, default=False):
+                rich.print("[yellow]Cancelado. No se modificó la cola.[/yellow]")
+                return
+
+    estados = (
+        ("procesado", "ya_existe")
+        if processed
+        else ("error",)
+        if errors
+        else None
+    )
+    eliminados = limpiar_cola(estados=estados)
+    if eliminados == 0:
+        rich.print("[yellow]No hay items que eliminar.[/yellow]")
+        return
+    rich.print(f"[green]✓ {eliminados} ítem(s) eliminados[/green]")
 
 
 if __name__ == "__main__":
