@@ -2,6 +2,7 @@
 
 Spec: openspec/changes/add-queue-command/specs/core-queue/spec.md
 Spec: openspec/changes/add-queue-remove-clear/specs/core-queue/spec.md
+Spec: openspec/changes/fix-queue-candidatos/specs/core-queue/spec.md
 """
 
 from __future__ import annotations
@@ -61,6 +62,12 @@ def _escribir_cola(tmp_path: Path, texto: str) -> Path:
 
 def _cuerpo_de_borrador(texto: str) -> str:
     return texto.split("---\n", 2)[2].lstrip("\n")
+
+
+def _frontmatter_de_borrador(texto: str) -> dict:
+    import yaml
+
+    return yaml.safe_load(texto.split("---\n", 2)[1])
 
 
 def _resolucion(entidad: str, candidatos: list[str] | None = None, confianza: str = "alta") -> str:
@@ -268,6 +275,8 @@ def test_procesar_cola_genera_borrador_valido_y_marca_procesado(tmp_path: Path) 
     ) in cola
     borrador = (tmp_path / CARPETA_BORRADORES / "ada-lovelace.md").read_text(encoding="utf-8")
     assert borrador.startswith("---\n")
+    post = _frontmatter_de_borrador(borrador)
+    assert post["candidatos_propuestos"] == []  # resolución no ambigua (N=1)
     cuerpo = _cuerpo_de_borrador(borrador)
     assert cuerpo.startswith("<!--\n")
     assert "## Resumen\n\nPionera de la computación." in cuerpo
@@ -294,6 +303,8 @@ def test_procesar_cola_ambiguedad_sin_input_marca_clarificacion(tmp_path: Path) 
     resultado = procesar_cola(tmp_path, llm=llm, no_input=True)
     assert resultado.clarificaciones == 1
     assert len(llm.prompts) == 1
+    # Sin borrador: la trazabilidad de los N candidatos vive en la línea de cola.
+    assert not (tmp_path / CARPETA_BORRADORES).exists()
     assert (tmp_path / ARCHIVO_COLA).read_text(encoding="utf-8") == (
         "- [ ] [autor] Murray — estado: necesita_clarificación · "
         "candidatos: Charles Murray, Murray Rothbard\n"
@@ -319,6 +330,105 @@ def test_procesar_cola_ambiguedad_interactiva_usa_eleccion(tmp_path: Path) -> No
         f"- [x] [autor] Murray — procesado: {hoy} · "
         "borrador: _meta/queue_drafts/murray-rothbard.md\n"
     )
+
+
+def test_procesar_cola_ambiguedad_interactiva_registra_todos_los_candidatos(
+    tmp_path: Path,
+) -> None:
+    # Diagnóstico (task 2.1): reproducir el artefacto reportado donde
+    # _meta/queue_drafts/murray-rothbard.md guardaba solo ["Charles Murray"]
+    # pese a que el LLM propuso 2 candidatos y el usuario eligió la opción 2.
+    # Inspección forense (HEAD): (a) los artefactos reales presentes en este repo
+    # y en /tmp/queue-test conservan AMBOS candidatos; (b) no hay filtro
+    # `[c for c in candidatos if c != elegido]` en la rama interactiva de
+    # core/queue.py (grep vacío); la línea 838 serializa
+    # `list(resolucion.candidatos)` desde el commit original 8b5ae1d.
+    # Si este test PASA en HEAD, la serialización/camino interactivo cumple y el
+    # artefacto observado provino de otra versión o de una respuesta LLM cuyo
+    # parse canónico dejó N=1; la desviación real a corregir es N<=1 -> [].
+    _escribir_cola(tmp_path, "- [ ] [autor] Murray\n")
+    llm = FakeLLM(
+        _resolucion("", ["Charles Murray", "Murray Rothbard"], "baja"),
+        _borrador(),
+    )
+    resultado = procesar_cola(
+        tmp_path,
+        llm=llm,
+        interactivo=True,
+        elegir_candidato=lambda _e, candidatos: candidatos[1],  # elige Murray Rothbard
+    )
+    assert resultado.procesados == 1
+    borrador = tmp_path / CARPETA_BORRADORES / "murray-rothbard.md"
+    post = _frontmatter_de_borrador(borrador.read_text(encoding="utf-8"))
+    assert post["entidad"] == "Murray Rothbard"
+    assert post["candidatos_propuestos"] == ["Charles Murray", "Murray Rothbard"]
+
+
+def test_procesar_cola_candidato_unico_registra_lista_vacia(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "- [ ] [autor] Ada Lovelace\n")
+    llm = FakeLLM(_resolucion("Ada Lovelace", ["Ada Lovelace"]), _borrador())
+    resultado = procesar_cola(tmp_path, llm=llm)
+    assert resultado.procesados == 1
+    post = _frontmatter_de_borrador(
+        (tmp_path / CARPETA_BORRADORES / "ada-lovelace.md").read_text(encoding="utf-8")
+    )
+    assert post["candidatos_propuestos"] == []
+
+
+def test_procesar_cola_sin_candidatos_registra_lista_vacia(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "- [ ] [autor] Ada Lovelace\n")
+    llm = FakeLLM(_resolucion("Ada Lovelace", []), _borrador())
+    resultado = procesar_cola(tmp_path, llm=llm)
+    assert resultado.procesados == 1
+    post = _frontmatter_de_borrador(
+        (tmp_path / CARPETA_BORRADORES / "ada-lovelace.md").read_text(encoding="utf-8")
+    )
+    assert post["candidatos_propuestos"] == []
+
+
+def test_procesar_cola_confianza_alta_multi_candidato_registra_todos(tmp_path: Path) -> None:
+    _escribir_cola(tmp_path, "- [ ] [autor] Murray\n")
+    llm = FakeLLM(
+        _resolucion("Murray Rothbard", ["Charles Murray", "Murray Rothbard"], "alta"),
+        _borrador(),
+    )
+    resultado = procesar_cola(tmp_path, llm=llm, interactivo=True, elegir_candidato=lambda *_: None)
+    assert resultado.procesados == 1
+    assert len(llm.prompts) == 2  # sin prompt de desambiguación
+    post = _frontmatter_de_borrador(
+        (tmp_path / CARPETA_BORRADORES / "murray-rothbard.md").read_text(encoding="utf-8")
+    )
+    assert post["entidad"] == "Murray Rothbard"
+    assert post["candidatos_propuestos"] == ["Charles Murray", "Murray Rothbard"]
+
+
+def test_procesar_cola_dedupe_candidatos_con_normalizacion_compartida(
+    tmp_path: Path,
+) -> None:
+    # "Murray N. Rothbard" y "Murray Rothbard" comparten clave normalizar_autor;
+    # el canónico conserva la primera aparición y cuenta como un solo candidato.
+    _escribir_cola(tmp_path, "- [ ] [autor] Murray\n")
+    vistos: list[list[str]] = []
+
+    def elegir(_entidad: str, candidatos: list[str]) -> str:
+        vistos.append(list(candidatos))
+        return candidatos[1]
+
+    llm = FakeLLM(
+        _resolucion(
+            "",
+            ["Murray N. Rothbard", "Murray Rothbard", "Charles Murray"],
+            "baja",
+        ),
+        _borrador(),
+    )
+    resultado = procesar_cola(tmp_path, llm=llm, interactivo=True, elegir_candidato=elegir)
+    assert resultado.procesados == 1
+    assert vistos == [["Murray N. Rothbard", "Charles Murray"]]
+    post = _frontmatter_de_borrador(
+        (tmp_path / CARPETA_BORRADORES / "charles-murray.md").read_text(encoding="utf-8")
+    )
+    assert post["candidatos_propuestos"] == ["Murray N. Rothbard", "Charles Murray"]
 
 
 def test_procesar_cola_colision_borrador_no_sobrescribe(tmp_path: Path) -> None:

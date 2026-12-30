@@ -598,14 +598,28 @@ class _Resolucion:
     ambigua: bool
 
 
-def _parsear_resolucion(respuesta: str) -> _Resolucion:
-    """Parsea la respuesta JSON de la fase 1."""
+def _parsear_resolucion(respuesta: str, tipo: str = "autor") -> _Resolucion:
+    """Parsea la respuesta JSON de la fase 1 y deduplica candidatos canónicamente.
+
+    Spec: openspec/changes/fix-queue-candidatos/specs/core-queue/spec.md
+    (process MUST resolve ambiguity explicitly and persist clarification state).
+    Reutiliza ``clave_entidad`` (normalizar_autor / slugificar) en lugar de
+    inventar una tercera normalización; conserva el primer nombre de cada clave.
+    """
     datos = _extraer_json(respuesta, "resolución")
     resuelta = str(datos.get("entidad_resuelta") or "").strip()
     crudos = datos.get("candidatos") or []
     if not isinstance(crudos, list) or any(not isinstance(c, str) for c in crudos):
         raise ErrorContenidoCola("'candidatos' debe ser una lista de strings.")
-    candidatos = tuple(dict.fromkeys(c.strip() for c in crudos if c.strip()))
+    por_clave: Dict[str, str] = {}
+    for crudo in crudos:
+        limpio = crudo.strip()
+        if not limpio:
+            continue
+        clave = clave_entidad(tipo, limpio) or limpio.casefold()
+        if clave not in por_clave:
+            por_clave[clave] = limpio
+    candidatos = tuple(por_clave.values())
     confianza = str(datos.get("confianza") or "baja").strip().lower()
     if confianza not in ("alta", "media", "baja"):
         raise ErrorContenidoCola("'confianza' debe ser alta, media o baja.")
@@ -621,7 +635,7 @@ def _parsear_resolucion(respuesta: str) -> _Resolucion:
 
 def resolver_entidad(llm: LLMProvider, item: ItemCola) -> _Resolucion:
     """Fase 1: resolver identidad y candidatos con el LLM."""
-    return _parsear_resolucion(_llamar_llm(llm, prompt_resolucion(item)))
+    return _parsear_resolucion(_llamar_llm(llm, prompt_resolucion(item)), item.tipo)
 
 
 def renderizar_aviso(
@@ -744,7 +758,7 @@ def procesar_cola(
         crudo: Optional[str] = None
         try:
             crudo = _llamar_llm(llm, prompt_resolucion(item))
-            resolucion = _parsear_resolucion(crudo)
+            resolucion = _parsear_resolucion(crudo, item.tipo)
         except ErrorInfraestructuraLLM:
             raise
         except ErrorContenidoCola as exc:
@@ -835,7 +849,9 @@ def procesar_cola(
                 obras=[ObraDraft(titulo=titulo, origen="ia") for titulo in titulos],
                 variantes=variantes,
                 autor=item.autor if item.tipo == "obra" else None,
-                candidatos_propuestos=list(resolucion.candidatos),
+                candidatos_propuestos=(
+                    list(resolucion.candidatos) if len(resolucion.candidatos) > 1 else []
+                ),
                 contexto=item.contexto,
             )
             aviso = renderizar_aviso(framework, custom_notice, no_compliance)

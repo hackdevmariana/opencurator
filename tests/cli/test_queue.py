@@ -1,6 +1,7 @@
 """Tests CLI de ``oc queue``.
 
 Spec: openspec/changes/add-queue-command/specs/cli-layer/spec.md
+Spec: openspec/changes/fix-queue-candidatos/specs/core-queue/spec.md
 """
 
 from __future__ import annotations
@@ -332,6 +333,7 @@ def test_process_apply_genera_borrador_valido_con_aviso_generico(runner, proyect
     datos = yaml.safe_load(fm)
     borrador = PerfilDraft.model_validate(datos)
     assert borrador.entidad == "Ada Lovelace"
+    assert borrador.candidatos_propuestos == []  # resolución no ambigua (N=1)
     assert borrador.origen == "queue"
     assert borrador.estado == "pendiente_revision"
     assert AVISO_GENERICO in cuerpo
@@ -388,7 +390,9 @@ def test_process_apply_ambiguedad_no_input_marca_clarificacion(runner, proyecto,
     r = runner.invoke(app, ["queue", "process", "--apply", "--no-input"])
 
     assert r.exit_code == 0
-    assert "necesita_clarificación" in (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8")
+    cola = (proyecto / ARCHIVO_COLA).read_text(encoding="utf-8")
+    assert "necesita_clarificación" in cola
+    assert "candidatos: Charles Murray, Murray Rothbard" in cola
     assert "Charles Murray, Murray Rothbard" in r.output
     assert not (proyecto / CARPETA_BORRADORES).exists()
 
@@ -420,7 +424,12 @@ def test_process_apply_ambiguedad_tty_pide_seleccion(runner, proyecto, monkeypat
 
     assert r.exit_code == 0
     assert "Candidatos:" in r.output
-    assert (proyecto / CARPETA_BORRADORES / "murray-rothbard.md").is_file()
+    borrador = proyecto / CARPETA_BORRADORES / "murray-rothbard.md"
+    assert borrador.is_file()
+    fm, _cuerpo = borrador.read_text(encoding="utf-8").split("---\n", 2)[1:]
+    datos = yaml.safe_load(fm)
+    assert datos["entidad"] == "Murray Rothbard"
+    assert datos["candidatos_propuestos"] == ["Charles Murray", "Murray Rothbard"]
 
 
 def test_process_apply_error_contenido_se_aísla_y_exit_1(runner, proyecto, monkeypatch):
