@@ -3844,5 +3844,87 @@ def queue_clear(
     rich.print(f"[green]✓ {eliminados} ítem(s) eliminados[/green]")
 
 
+# --- Escaneo de enlaces (oc scan) ---
+# Spec: openspec/changes/add-scan-command/specs/cli-layer/spec.md
+
+
+@app.command("scan")
+@_manejar_errores
+def scan(
+    ruta: str = typer.Argument(..., help="Archivo .md o directorio a escanear"),
+    tipo: str = typer.Option("autor", "--tipo", help="autor | obra | concepto"),
+    apply: bool = typer.Option(False, "--apply", help="Añadir entidades nuevas a la cola"),
+) -> None:
+    """Escanea enlaces [[...]] y $...$ y propone entidades para la cola."""
+    from core.queue import TIPOS_COLA, añadir_item
+    from core.scan import planificar_escaneo, seleccionar_archivos
+
+    _validar_proyecto_queue()
+    if tipo not in TIPOS_COLA:
+        raise ValueError(
+            f"Tipo inválido '{tipo}'; valores permitidos: {', '.join(TIPOS_COLA)}"
+        )
+
+    objetivo = Path(ruta)
+    if not objetivo.exists():
+        raise FileNotFoundError(f"No existe la ruta: {ruta}")
+
+    archivos = seleccionar_archivos(objetivo)
+    if not archivos:
+        rich.print("[yellow]No hay archivos Markdown[/yellow]")
+        return
+
+    resultado = planificar_escaneo(Path("."), archivos, tipo=tipo)
+
+    for aviso in resultado.avisos:
+        rich.print(f"[yellow]Aviso: {escape(aviso)}[/yellow]")
+
+    tabla = Table(title=f"Scan: {escape(objetivo.name or ruta)}")
+    tabla.add_column("Enlaces", style="white")
+    tabla.add_column("Únicas", style="white")
+    tabla.add_column("Ya curadas", style="cyan")
+    tabla.add_column("Ya en cola", style="magenta")
+    tabla.add_column("Nuevas", style="green")
+    tabla.add_row(
+        str(resultado.enlaces),
+        str(resultado.unicas),
+        str(resultado.curadas),
+        str(resultado.en_cola),
+        str(len(resultado.nuevas)),
+    )
+    rich.print(tabla)
+
+    if resultado.enlaces == 0:
+        rich.print("[yellow]No se detectaron enlaces[/yellow]")
+        if resultado.archivos_fallidos:
+            raise typer.Exit(1)
+        return
+
+    if not apply:
+        if resultado.nuevas:
+            for nombre in resultado.nuevas:
+                rich.print(f"[dim]- {escape(nombre)}[/dim]")
+            rich.print(
+                f"[yellow]Para aplicar: oc scan {escape(ruta)} --apply[/yellow]"
+            )
+            raise typer.Exit(1)
+        if resultado.archivos_fallidos:
+            raise typer.Exit(1)
+        rich.print("[yellow]Aviso: sin cambios[/yellow]")
+        return
+
+    añadidos = 0
+    for nombre in resultado.nuevas:
+        res = añadir_item(tipo=tipo, entidad=nombre)
+        if not res.duplicado:
+            añadidos += 1
+    if añadidos == 0:
+        rich.print("[yellow]Aviso: sin cambios[/yellow]")
+    else:
+        rich.print(f"[green]✓ {añadidos} ítem(s) añadidos a la cola[/green]")
+    if resultado.archivos_fallidos:
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

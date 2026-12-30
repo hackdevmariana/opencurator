@@ -240,6 +240,20 @@ Revisa las obras por autor, asigna autores y corrige registrados.
 - `--dry-run` — Mostrar las obras sin modificar archivos
 - `--export-csv` — Exportar las obras a un CSV
 
+## `oc scan`
+
+Escanea enlaces [[...]] y $...$ y propone entidades para la cola.
+
+
+**Argumentos:**
+
+- `ruta` — Archivo .md o directorio a escanear
+
+**Opciones:**
+
+- `--tipo` — autor | obra | concepto [default: autor]
+- `--apply` — Añadir entidades nuevas a la cola
+
 ## `oc search`
 
 Busca documentos con core.query y muestra los resultados.
