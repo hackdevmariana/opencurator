@@ -44,3 +44,26 @@
 - [ ] AC8 (sin LLM y sin writes en dry-run): `oc verify` no invoca LLM; dry-run no escribe; `--apply` persiste.
 - [ ] AC9 (CLI): proyecto no inicializado exit 2; sin targets amarillo exit 0; `--lang` distinto de `es` → exit 2.
 - [ ] AC10 (calidad): `pytest tests/ -q` verde, sin dependencias nuevas; drafts de queue byte-idénticos (`verificacion=None` omitido).
+
+## 1b. Spec fix `--entity` (fold, FASE 1)
+
+- [x] 1b.1 Escribir reglas multi-fuente (entidad/variantes/slug, subsecuencia bidireccional con piso >=2 en el lado corto, igualdad sin mínimo) en `specs/core-verification/spec.md` + 6 escenarios.
+- [x] 1b.2 Actualizar cláusula `--entity` y escenarios en `specs/cli-layer/spec.md` (N>1 → todos + aviso amarillo en dry-run y --apply; N=0 amarillo exit 0; posicional = alias de --entity).
+- [x] 1b.3 Actualizar cláusula de caché (`--entity` invalida todas las entidades matcheadas) en `specs/core-verification/spec.md`.
+- [x] 1b.4 Añadir sección `Entity selection: --entity fuzzy matching` + decisiones 13-15 en `design.md`; decisiones 13-15 + nota de deprecación del posicional en `proposal.md`.
+- [x] 1b.5 Validar `openspec validate add-verification-module --strict`.
+
+## 2b. Implementación fix `--entity` (FASE 2 - tras aprobación)
+
+- [x] 2b.1 Reescribir `_listar_targets` en `core/verification.py`: fuentes entidad/variantes/slug, subsecuencia bidireccional con piso >=2 en el lado corto, igualdad sin mínimo; sin tercera normalización.
+- [x] 2b.2 Aviso amarillo N>1 (dry-run y --apply) con filtro, conteo y nombres; N=0 mantiene amarillo exit 0.
+- [x] 2b.3 Tests core (`tests/core/test_verification_core.py`): trazas de la tabla de design (Murray filtro→slug, Huerta slug→filtro, igualdad entidad, `Murray` 1 token ✗, orden invertido ✗, slug 1 token ✗, igualdad slug 1 token ✓, match por variantes).
+- [x] 2b.4 Tests CLI (`tests/cli/test_verify_cli.py`): `--entity` multi-match avisa en ambos modos; posicional como alias; 0 matches amarillo exit 0.
+- [x] 2b.5 Regenerar `docs/commands.md`; `pytest tests/ -q` verde.
+
+## Acceptance Criteria (fix --entity)
+
+- [x] AC11 (spec): delta de selección `--entity` (core-verification + cli-layer) valida con `--strict` y cubre ambas direcciones.
+- [x] AC12 (selección): matching multi-fuente bidireccional con piso >=2 en el lado corto; igualdad exacta sin mínimo; determinista.
+- [x] AC13 (casos reales): `--entity "Murray Rothbard"` selecciona `murray-n-rothbard.md`; `--entity "Jesús Huerta de Soto"` selecciona `huerta-de-soto.md`.
+- [x] AC14 (ambigüedad/alias): N>1 → procesa todos + aviso amarillo en dry-run y --apply; N=0 → amarillo exit 0; posicional con flags externos = --entity con el mismo matching.

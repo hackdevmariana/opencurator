@@ -386,3 +386,73 @@ def test_cache_hit_no_http(tmp_path: Path):
     client2 = httpx.Client(transport=_mock_transport(handler2), headers={"User-Agent": USER_AGENT})
     verificar_terceros(base, aplicar=True, now=NOW, client=client2, min_interval_s=0)
     assert calls.get("search", 0) == 0
+
+
+def test_entity_matching_tabla_trazas(tmp_path: Path):
+    """Spec core-verification/cli-layer: matching bidireccional --entity."""
+    from core.verification import _coincide_entidad, _listar_targets
+
+    base = tmp_path
+    (base / "_meta/queue_drafts").mkdir(parents=True)
+    (base / "_meta/perfiles").mkdir(parents=True)
+
+    def mk(rel: str, entidad: str | None, tipo: str = "concepto", variantes=None):
+        fm = {"tipo": tipo, "estado": "pendiente_revision"}
+        if entidad is not None:
+            fm["entidad"] = entidad
+        if variantes is not None:
+            fm["variantes"] = variantes
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        cuerpo = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False)
+        p.write_text(f"---\n{cuerpo}---\n\n## Resumen\n\nx\n", encoding="utf-8")
+        return p
+
+    mk("_meta/queue_drafts/murray-n-rothbard.md", "Murray N. Rothbard", "autor")
+    mk("_meta/queue_drafts/huerta-de-soto.md", "Huerta de Soto", "autor")
+    mk("_meta/queue_drafts/david.md", None, "autor")
+    mk("_meta/queue_drafts/solo-variantes.md", "Nombre Distinto", "autor", variantes=["Murray Rothbard"])
+
+    # Murray Rothbard (2) vs murray-n-rothbard (3) => filtro→slug ✓ (bug observado)
+    assert _coincide_entidad("Murray Rothbard", {"entidad": "Murray N. Rothbard", "tipo": "autor"}, "murray-n-rothbard") is True
+    # Jesús Huerta de Soto (3) vs huerta-de-soto (2) => slug→filtro ✓
+    assert _coincide_entidad("Jesús Huerta de Soto", {"entidad": "Huerta de Soto", "tipo": "autor"}, "huerta-de-soto") is True
+    # igualdad exacta por entidad
+    assert _coincide_entidad("Huerta de Soto", {"entidad": "Huerta de Soto", "tipo": "autor"}, "huerta-de-soto") is True
+    # Murray (1 token) no matchea por subsecuencia
+    assert _coincide_entidad("Murray", {"entidad": "Murray N. Rothbard", "tipo": "autor"}, "murray-n-rothbard") is False
+    # orden invertido
+    assert _coincide_entidad("rothbard murray", {"entidad": "Murray N. Rothbard", "tipo": "autor"}, "murray-n-rothbard") is False
+    # igualdad exacta slug 1 token (sin mínimo)
+    assert _coincide_entidad("david", {"tipo": "autor"}, "david") is True
+    # slug 1 token no matchea filtro largo por subsecuencia
+    assert _coincide_entidad("Jesus David", {"tipo": "autor"}, "david") is False
+    # match por variantes cuando entidad difiere
+    assert _coincide_entidad("Murray Rothbard", {"entidad": "Nombre Distinto", "tipo": "autor", "variantes": ["Murray Rothbard"]}, "solo-variantes") is True
+
+    # _listar_targets integra el filtro
+    sel = _listar_targets(base, "Murray Rothbard")
+    nombres = sorted(p.name for p in sel)
+    assert "murray-n-rothbard.md" in nombres
+    assert "solo-variantes.md" in nombres
+    assert "huerta-de-soto.md" not in nombres
+
+    # 0 matches -> lista vacía
+    assert _listar_targets(base, "No Existe Nadie") == []
+
+
+def test_listar_targets_n_multiples(tmp_path: Path):
+    """N>1 matches => todos seleccionados."""
+    from core.verification import _listar_targets
+
+    base = tmp_path
+    for name, entidad in [
+        ("huerta-de-soto.md", "Huerta de Soto"),
+        ("jesus-huerta-de-soto.md", "Jesus Huerta de Soto"),
+    ]:
+        p = base / "_meta/queue_drafts" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fm = {"entidad": entidad, "tipo": "autor", "estado": "pendiente_revision"}
+        p.write_text(f"---\n{yaml.safe_dump(fm, allow_unicode=True, sort_keys=False)}---\n\n## Resumen\n\nx\n", encoding="utf-8")
+    sel = _listar_targets(base, "Huerta de Soto")
+    assert len(sel) == 2

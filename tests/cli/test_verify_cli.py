@@ -143,3 +143,156 @@ def test_verify_fallo_red_no_aborta(tmp_path, monkeypatch):
     fm = yaml.safe_load(texto.split("---")[1])
     assert fm["verificacion"]["verificado"] is False
     assert fm["verificacion"]["razon"] in {"sin_conexion", "verificacion_pendiente", "error_api"}
+
+
+def test_verify_entity_selecciona_por_matching_bidireccional(tmp_path, monkeypatch):
+    """AC13: --entity 'Murray Rothbard' selecciona murray-n-rothbard.md."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "00_inbox").mkdir(); (tmp_path / "10_docs").mkdir()
+    p = (tmp_path / "_meta/queue_drafts/murray-n-rothbard.md")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    draft = PerfilDraft.model_validate({
+        "entidad": "Murray N. Rothbard",
+        "tipo": "autor",
+        "estado": "pendiente_revision",
+        "generado": datetime(2026, 6, 1, tzinfo=timezone.utc),
+        "origen": "queue",
+    })
+    p.write_text(draft.to_markdown("## Resumen\n\nTexto.\n\n## Referencias\n\n- ref\n"), encoding="utf-8")
+
+    import core.verification as ver_mod
+    real = ver_mod.ClienteWiki
+    def fake_client(*a, **k):
+        k["client"] = _mock_client()
+        return real(*a, **k)
+    monkeypatch.setattr(ver_mod, "ClienteWiki", fake_client)
+
+    res = runner.invoke(app, ["verify", "--apply", "--entity", "Murray Rothbard"])
+    assert res.exit_code == 0, res.output
+    texto = p.read_text(encoding="utf-8")
+    fm = yaml.safe_load(texto.split("---")[1])
+    assert fm["verificacion"]["wikidata_qid"] == "Q297079"
+
+
+def test_verify_entity_huerta_slug_subsecuencia(tmp_path, monkeypatch):
+    """AC13: --entity 'Jesús Huerta de Soto' selecciona huerta-de-soto.md."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "00_inbox").mkdir(); (tmp_path / "10_docs").mkdir()
+    p = (tmp_path / "_meta/queue_drafts/huerta-de-soto.md")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    draft = PerfilDraft.model_validate({
+        "entidad": "Huerta de Soto",
+        "tipo": "autor",
+        "estado": "pendiente_revision",
+        "generado": datetime(2026, 6, 1, tzinfo=timezone.utc),
+        "origen": "queue",
+    })
+    p.write_text(draft.to_markdown("## Resumen\n\nTexto.\n\n## Referencias\n\n- ref\n"), encoding="utf-8")
+
+    def handler(request: httpx.Request):
+        url = str(request.url)
+        if "wbsearchentities" in url:
+            return httpx.Response(200, json={"search": [{"id": "Q717658", "label": "Jesús Huerta de Soto"}]})
+        if "/entities/items/Q717658" in url and "statements" not in url:
+            return httpx.Response(200, json={"id": "Q717658", "labels": {"es": "Jesús Huerta de Soto"}, "statements": {}})
+        return httpx.Response(200, json={"query": {"pages": {"1": {"missing": ""}}}})
+
+    import core.verification as ver_mod
+    real = ver_mod.ClienteWiki
+    def fake_client(*a, **k):
+        k["client"] = httpx.Client(transport=httpx.MockTransport(handler), headers={"User-Agent": "OpenCurator/1.0 (https://opencurator.net; contact@opencurator.net)"})
+        return real(*a, **k)
+    monkeypatch.setattr(ver_mod, "ClienteWiki", fake_client)
+
+    res = runner.invoke(app, ["verify", "--apply", "--entity", "Jesús Huerta de Soto"])
+    assert res.exit_code == 0, res.output
+    fm = yaml.safe_load(p.read_text(encoding="utf-8").split("---")[1])
+    assert fm["verificacion"]["wikidata_qid"] == "Q717658"
+
+
+def test_verify_entity_n_multiples_avisa_dry_run_y_apply(tmp_path, monkeypatch):
+    """AC14: N>1 => procesa todos + aviso amarillo en dry-run y en --apply."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "00_inbox").mkdir(); (tmp_path / "10_docs").mkdir()
+    for name, entidad in [("huerta-de-soto.md", "Huerta de Soto"), ("jesus-huerta-de-soto.md", "Jesus Huerta de Soto")]:
+        p = tmp_path / "_meta/queue_drafts" / name
+        draft = PerfilDraft.model_validate({
+            "entidad": entidad, "tipo": "autor", "estado": "pendiente_revision",
+            "generado": datetime(2026, 6, 1, tzinfo=timezone.utc), "origen": "queue",
+        })
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(draft.to_markdown("## Resumen\n\nTexto.\n\n## Referencias\n\n- ref\n"), encoding="utf-8")
+
+    def handler(request: httpx.Request):
+        url = str(request.url)
+        if "wbsearchentities" in url:
+            label = "Jesús Huerta de Soto" if "Jesus" in url or "Huerta" in url else "X"
+            return httpx.Response(200, json={"search": [{"id": "Q717658", "label": label}]})
+        if "/entities/items/Q717658" in url and "statements" not in url:
+            return httpx.Response(200, json={"id": "Q717658", "labels": {"es": "Jesús Huerta de Soto"}, "statements": {}})
+        return httpx.Response(200, json={"query": {"pages": {"1": {"missing": ""}}}})
+
+    import core.verification as ver_mod
+    real = ver_mod.ClienteWiki
+    def fake_client(*a, **k):
+        k["client"] = httpx.Client(transport=httpx.MockTransport(handler), headers={"User-Agent": "OpenCurator/1.0 (https://opencurator.net; contact@opencurator.net)"})
+        return real(*a, **k)
+    monkeypatch.setattr(ver_mod, "ClienteWiki", fake_client)
+
+    # dry-run
+    res = runner.invoke(app, ["verify", "--entity", "Huerta de Soto"])
+    assert res.exit_code == 0, res.output
+    assert "matchea 2 archivos" in res.output
+    assert "Dry-run" in res.output
+
+    # apply: también avisa y escribe ambos
+    res2 = runner.invoke(app, ["verify", "--apply", "--entity", "Huerta de Soto"])
+    assert res2.exit_code == 0, res2.output
+    assert "matchea 2 archivos" in res2.output
+    for name in ["huerta-de-soto.md", "jesus-huerta-de-soto.md"]:
+        fm = yaml.safe_load((tmp_path / "_meta/queue_drafts" / name).read_text(encoding="utf-8").split("---")[1])
+        assert fm["verificacion"]["wikidata_qid"] == "Q717658"
+
+
+def test_verify_posicional_alias_entity(tmp_path, monkeypatch):
+    """AC14: posicional + flags externos actúa como --entity con mismo matching."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "00_inbox").mkdir(); (tmp_path / "10_docs").mkdir()
+    p = (tmp_path / "_meta/queue_drafts/murray-n-rothbard.md")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    draft = PerfilDraft.model_validate({
+        "entidad": "Murray N. Rothbard", "tipo": "autor", "estado": "pendiente_revision",
+        "generado": datetime(2026, 6, 1, tzinfo=timezone.utc), "origen": "queue",
+    })
+    p.write_text(draft.to_markdown("## Resumen\n\nTexto.\n\n## Referencias\n\n- ref\n"), encoding="utf-8")
+
+    import core.verification as ver_mod
+    real = ver_mod.ClienteWiki
+    def fake_client(*a, **k):
+        k["client"] = _mock_client()
+        return real(*a, **k)
+    monkeypatch.setattr(ver_mod, "ClienteWiki", fake_client)
+
+    # posicional tratado como --entity porque se pasa junto a --apply
+    res = runner.invoke(app, ["verify", "--apply", "murray-n-rothbard"])
+    assert res.exit_code == 0, res.output
+    fm = yaml.safe_load(p.read_text(encoding="utf-8").split("---")[1])
+    assert fm["verificacion"]["wikidata_qid"] == "Q297079"
+
+
+def test_verify_entity_cero_matches_amarillo(tmp_path, monkeypatch):
+    """AC14: 0 matches => amarillo, exit 0."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "00_inbox").mkdir(); (tmp_path / "10_docs").mkdir()
+    _draft(tmp_path)
+
+    import core.verification as ver_mod
+    real = ver_mod.ClienteWiki
+    def fake_client(*a, **k):
+        k["client"] = _mock_client()
+        return real(*a, **k)
+    monkeypatch.setattr(ver_mod, "ClienteWiki", fake_client)
+
+    res = runner.invoke(app, ["verify", "--apply", "--entity", "Nadie Existe"])
+    assert res.exit_code == 0, res.output
+    assert "No se" in res.output

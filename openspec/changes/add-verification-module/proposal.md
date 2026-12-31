@@ -33,6 +33,11 @@ diffs wiki, UI de confirmación antes de editar.
 Este capability se especificará en un change separado
 (`add-wikipedia-audit`) cuando `core-verification` esté estable.
 
+- El posicional de `oc verify` pasado junto a flags externos actúa como alias
+  heredado de `--entity` y hereda el mismo matching multi-fuente; se documenta
+  en este change y es candidato a deprecación en un change futuro a favor de
+  `--entity` explícito.
+
 ## Open Questions
 
 Resolved decisions:
@@ -54,3 +59,6 @@ Minor open questions (recommended defaults applied in this spec):
 - Language fixed to `es` (es.wikipedia/es.wikiquote, Wikidata `language=es`) — multilingual support is a future non-goal.
 - Wikiquote: at most 5 quotes, in API order, quoted lines only.
 - Verification does NOT change `estado`/`origen`/`entidad` of the draft/profile (verification is not curation).
+13. `--entity` matching is bidirectional ordered subsequence over normalized tokens (shorter side ≥2) plus equality over `entidad`/`variantes`/slug; fixes the observed `--entity "Murray Rothbard"` miss (short filter → long slug), not only the Huerta case (long filter → short slug). (user)
+14. N>1 matches → process all (dry-run and `--apply` symmetric) + yellow ambiguity warning in BOTH modes stating filter/count/file names (framing, not table repeat); divergence from `oc scan` justified by command contract. (user)
+15. Positional+external-flags is an `--entity` alias and inherits the same matching; documented, possible future deprecation. (user)

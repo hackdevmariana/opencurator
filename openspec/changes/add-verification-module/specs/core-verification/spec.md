@@ -130,7 +130,7 @@ The module MUST cache verification data under `_meta/verification_cache/` using 
 - `index.json` maps a query key (`tipo` + normalized name + lang) to `{qid, timestamp, body_hash}` with TTL **7 days**. Only resolved (alta/media) mappings are stored. **Search result lists are NOT cached.**
 - `<sha256(qid)>_entity.json` stores the entity/statements payload used for verification with TTL **90 days**.
 
-A cache hit within TTL MUST avoid the corresponding network request. `--refresh` MUST bypass cache for all targets; `--entity <nombre>` MUST bypass/invalidate cache only for that entity's query key and Q-id payload. A corrupt or missing cache entry MUST be treated as a miss and MUST NOT abort.
+A cache hit within TTL MUST avoid the corresponding network request. `--refresh` MUST bypass cache for all targets; `--entity <nombre>` MUST bypass/invalidate cache only for the query keys and Q-id payloads of ALL entities matching the filter (per the target-selection requirement). A corrupt or missing cache entry MUST be treated as a miss and MUST NOT abort.
 
 #### Scenario: a fresh Q-id payload cache hit avoids a network request
 - **WHEN** a Q-id entity payload exists in cache within 90 days and `--refresh` is not set
@@ -143,3 +143,38 @@ A cache hit within TTL MUST avoid the corresponding network request. `--refresh`
 #### Scenario: a corrupt cache entry is treated as a miss
 - **WHEN** a cache JSON file is corrupt or unreadable
 - **THEN** the module ignores it, performs the request, and continues without error
+
+### Requirement: verification target selection MUST match across entidad, slug and variantes
+Target selection for `--entity <filtro>` MUST compare the filter against each target using three sources: the frontmatter `entidad`, the frontmatter `variantes` list, and the file slug (the basename without `.md`, with hyphens as token separators). All comparisons MUST occur after the shared normalization only (`normalizar_autor` for `autor` targets, `slugificar` otherwise); no third normalization is permitted.
+
+A target matches when ANY of the following holds:
+- the normalized filter equals the normalized `entidad` (always, regardless of token count);
+- the normalized filter equals any normalized `variantes` entry (always);
+- the normalized filter equals the normalized slug (slug tokens joined with a single space, always, regardless of token count);
+- the filter's token sequence and the slug's token sequence match as ordered subsequences in either direction (filter→slug or slug→filter), PROVIDED that the shorter of the two sequences has at least 2 tokens. Gaps are allowed, order MUST be preserved, and the evaluation MUST happen after shared normalization.
+
+A one-token filter (or one-token slug) MUST NOT match via subsequence; it can match only by equality on some source. Determinism: the same filter and the same target MUST always produce the same verdict.
+
+#### Scenario: short filter matches a longer stored slug (observed Murray case)
+- **WHEN** the filter is `Murray Rothbard` and the target is `murray-n-rothbard.md` whose `entidad` is absent or does not normalize to the same string as the filter (e.g. a non-`autor` target whose normalized `entidad`/slug string differs from the autor-normalized filter)
+- **THEN** the target is selected because the filter token sequence (`murray`, `rothbard`) is an ordered subsequence of the slug token sequence (`murray`, `n`, `rothbard`) in the filter→slug direction and the shorter side has 2 tokens
+
+#### Scenario: long filter matches a shorter stored slug (Huerta case)
+- **WHEN** the filter is `Jesús Huerta de Soto` and the target is `huerta-de-soto.md` with `entidad: Huerta de Soto`
+- **THEN** the target is selected because the slug token sequence (`huerta`, `soto`) is an ordered subsequence of the filter token sequence (`jesus`, `huerta`, `soto`) in the slug→filter direction and the shorter side has 2 tokens
+
+#### Scenario: a variantes entry matches when entidad differs
+- **WHEN** the filter equals a declared `variantes` entry of the target after shared normalization but does not equal the `entidad`
+- **THEN** the target is selected
+
+#### Scenario: a one-token filter does not match by subsequence
+- **WHEN** the filter is `Murray` (one token) and the only target slug is `murray-n-rothbard` (three tokens) and no source is exactly equal to `murray`
+- **THEN** the target is NOT selected (subsequence is disabled because the shorter side has 1 token) and the selection yields no matches
+
+#### Scenario: reversed order does not match
+- **WHEN** the filter is `rothbard murray` and the target slug is `murray-n-rothbard`
+- **THEN** the target is NOT selected because no direction preserves the filter/slug token order as an ordered subsequence
+
+#### Scenario: a one-token slug never matches a longer filter by subsequence
+- **WHEN** the filter is `Jesus David` and the target slug is `david` and no `entidad`/`variantes` source equals the filter
+- **THEN** the target is NOT selected because the slug side has 1 token (subsequence disabled) and no equality holds

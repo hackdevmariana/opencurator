@@ -171,3 +171,37 @@ CLI (`tests/cli/test_verify_cli.py`): dry-run writes nothing and reports; `--app
 10. `verificacion=None` omitted from serialization; queue drafts byte-identical. (user)
 11. `--lang` fixed to `es` (invalid → exit 2). (user)
 12. Re-run with no Wikiquote quotes preserves previous `## Frases destacadas`. (user)
+
+## Entity selection: --entity fuzzy matching
+
+**Problem (observed, empirically).** `oc verify --apply --entity "Murray Rothbard"` printed `No se encontraron borradores ni perfiles para verificar.` on a vault containing `murray-n-rothbard.md` (`entidad: Murray N. Rothbard`). The filter normalizes to `murray rothbard` (2 tokens) while the stored slug normalizes to `murray n rothbard` (3 tokens); the old selector compared only `entidad` (fallback to `p.stem` when `entidad` was absent) with exact equality over three normalization variants and never consulted `variantes` or the slug. The symmetric case is real too (long filter, short stored slug: `--entity "Jesús Huerta de Soto"` vs `huerta-de-soto.md` / `entidad: Huerta de Soto`).
+
+**Rule.** Three sources: frontmatter `entidad`, frontmatter `variantes`, and the file slug (basename without `.md`, hyphens as token separators). Shared normalization only (`normalizar_autor` for `autor` targets, `slugificar` otherwise); no third normalization. A target matches when:
+- the normalized filter equals the normalized `entidad` or any normalized `variantes` entry or the normalized slug (exact equality, any token count); OR
+- the filter's token sequence and the slug's token sequence match as ordered subsequences in EITHER direction (filter→slug or slug→filter), PROVIDED the shorter of the two sequences has at least 2 tokens. Gaps allowed, order preserved, evaluation after shared normalization.
+
+The subsequence is evaluated in both directions after shared normalization and the shorter side MUST have ≥2 tokens. This is what fixes the observed `--entity "Murray Rothbard"` miss (short filter → long slug), not only the Huerta case (long filter → short slug).
+
+**Traces (normalized).**
+
+| Filtro | Slug (tokens) | Veredicto | Regla |
+|---|---|---:|---|
+| `Murray Rothbard` (`murray rothbard`, 2) | `murray-n-rothbard` (`murray n rothbard`, 3) | ✓ | subsecuencia filtro→slug (bug observado) |
+| `Jesús Huerta de Soto` (`jesus huerta soto`, 3) | `huerta-de-soto` (`huerta soto`, 2) | ✓ | subsecuencia slug→filtro |
+| `Huerta de Soto` | `huerta-de-soto` (`entidad: Huerta de Soto`) | ✓ | igualdad exacta en `entidad` |
+| `Murray` (1) | `murray-n-rothbard` (3) | ✗ | piso: subsecuencia deshabilitada, igualdad falla |
+| `rothbard murray` (2) | `murray-n-rothbard` (3) | ✗ | orden no preservado en ninguna dirección |
+| `david` (1) | `david` (1, sin `entidad`) | ✓ | igualdad exacta en slug (sin mínimo) |
+| `Jesus David` (2) | `david` (1) | ✗ | piso: lado más corto = 1 token |
+
+**Rationale.** Bidirectionality is required because both real situations occur in an Obsidian vault (user types the short name, vault stores the long one, and vice versa). The ≥2-token floor on the shorter side plus order preservation keeps matching deterministic and prevents mass matches (`--entity "David"` cannot sweep by subsequence). Equality is never floored (exact is exact).
+
+**N > 1.** All matches are processed (dry-run and `--apply` symmetric) with a yellow warning that frames the ambiguity: `⚠️ El filtro 'X' matchea N archivos: a.md, b.md, ...` (it does not repeat the results table, which the command already lists). Divergence from `oc scan` (warning only in dry-run) is justified: `oc scan`'s dry-run is the default review gate, while `--entity` is a targeted filter that users may pass directly to `--apply`.
+
+**Positional alias.** A positional argument passed together with external flags is interpreted as `--entity` and inherits this same matching (no second code path for the same intent). This is an inherited convenience; a future change may deprecate it in favor of explicit `--entity`.
+
+## Resolved decisions (addendum)
+
+13. `--entity` matching is bidirectional ordered subsequence over normalized tokens (shorter side ≥2) plus equality over `entidad`/`variantes`/slug; fixes the observed `--entity "Murray Rothbard"` miss, not only the Huerta case. (user)
+14. N>1 matches → process all + yellow ambiguity warning in BOTH dry-run and `--apply` (framing, not table repeat); divergence from `oc scan` justified by command contract. (user)
+15. Positional+external-flags is an `--entity` alias and inherits the same matching; documented, possible future deprecation. (user)

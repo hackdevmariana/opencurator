@@ -79,6 +79,84 @@ def _norm_nombre(nombre: str, tipo: str) -> str:
     return slugificar(nombre).replace("-", " ").strip()
 
 
+def _tokens_nombre(nombre: str, tipo: str) -> list[str]:
+    """Secuencia de tokens normalizada (normalización compartida por tipo)."""
+    norm = _norm_nombre(nombre, tipo)
+    return [t for t in norm.split() if t]
+
+
+def _tokens_slug(stem: str) -> list[str]:
+    """Tokens del slug: slugificar (normalización compartida de nombres de fichero) + split por '-'."""
+    return [t for t in slugificar(stem).split("-") if t]
+
+
+def _es_subsecuencia(aguja: list[str], pajar: list[str]) -> bool:
+    """True si `aguja` aparece como subsecuencia ordenada dentro de `pajar` (huecos permitidos)."""
+    if not aguja:
+        return False
+    it = iter(pajar)
+    return all(tok in it for tok in aguja)
+
+
+def _coincide_entidad(filtro: str, fm: Optional[dict[str, Any]], stem: str) -> bool:
+    """Selector --entity (spec core-verification/cli-layer).
+
+    Fuentes: `entidad`, `variantes`, slug (basename sin .md). Comparación tras
+    normalización compartida (`normalizar_autor` autor, `slugificar` resto); sin
+    tercera normalización. Match = igualdad exacta en cualquier fuente (sin mínimo
+    de tokens) O subsecuencia ordenada bidireccional filtro↔slug SOLO si el lado
+    más corto tiene >=2 tokens. Determinista.
+    """
+    fm = fm or {}
+    tipo = str(fm.get("tipo") or "concepto")
+    filtro_norm_tipo = _norm_nombre(filtro, tipo)
+    filtro_tokens_tipo = [t for t in filtro_norm_tipo.split() if t]
+    # tokens del filtro en forma slug (para comparar contra la fuente slug)
+    filtro_tokens_slug = _tokens_slug(filtro)
+    filtro_raw = filtro.strip().lower()
+
+    # 1) igualdad exacta en entidad
+    entidad_val = fm.get("entidad")
+    if isinstance(entidad_val, str) and entidad_val.strip():
+        if _norm_nombre(entidad_val, tipo) == filtro_norm_tipo or entidad_val.strip().lower() == filtro_raw:
+            return True
+
+    # 2) igualdad exacta en variantes
+    variantes = fm.get("variantes")
+    if isinstance(variantes, list):
+        for v in variantes:
+            if not isinstance(v, str) or not v.strip():
+                continue
+            if _norm_nombre(v, tipo) == filtro_norm_tipo or v.strip().lower() == filtro_raw:
+                return True
+
+    # 3) slug: igualdad exacta (sin mínimo) o subsecuencia bidireccional (piso >=2 en el lado corto)
+    slug_tokens = _tokens_slug(stem)
+    slug_norm = " ".join(slug_tokens)
+
+    # igualdad exacta: comparar filtro normalizado por tipo y también por forma slug
+    if slug_norm == filtro_norm_tipo or slug_norm == " ".join(filtro_tokens_slug):
+        return True
+    # igualdad directa raw contra stem (cubre --entity "murray-n-rothbard" literal)
+    if stem.strip().lower() == filtro_raw:
+        return True
+
+    # subsecuencia bidireccional: probar tokens de filtro normalizados por tipo y por forma slug
+    for f_tokens in (filtro_tokens_tipo, filtro_tokens_slug):
+        if len(f_tokens) >= 2 and len(slug_tokens) >= 2:
+            if _es_subsecuencia(f_tokens, slug_tokens) or _es_subsecuencia(slug_tokens, f_tokens):
+                return True
+
+    # Fallback de compatibilidad: cuando no hay entidad declarada, comparar también
+    # el stem crudo normalizado como nombre (igualdad) para no perder targets legacy.
+    if not isinstance(entidad_val, str) or not entidad_val.strip():
+        stem_norm = _norm_nombre(stem, tipo)
+        if stem_norm == filtro_norm_tipo:
+            return True
+
+    return False
+
+
 def _clave_indice(tipo: str, nombre: str, lang: str) -> str:
     base = f"{tipo}|{lang}|{_norm_nombre(nombre, tipo)}"
     return hashlib.sha256(base.encode("utf-8")).hexdigest()
@@ -634,20 +712,14 @@ def _listar_targets(base: Path, entidad_filtro: Optional[str]) -> list[Path]:
     drafts = sorted((base / "_meta" / "queue_drafts").glob("*.md")) if (base / "_meta" / "queue_drafts").is_dir() else []
     perfiles = sorted((base / "_meta" / "perfiles").glob("*.md")) if (base / "_meta" / "perfiles").is_dir() else []
     targets = drafts + perfiles
-    if entidad_filtro:
-        nf = _norm_nombre(entidad_filtro, "autor")
-        nf2 = _norm_nombre(entidad_filtro, "obra")
-        nf3 = _norm_nombre(entidad_filtro, "concepto")
-        filtrados = []
-        for p in targets:
-            fm, _ = _extraer_frontmatter_y_cuerpo(p.read_text(encoding="utf-8"))
-            nombre = (fm or {}).get("entidad") or p.stem
-            tipo = (fm or {}).get("tipo") or "concepto"
-            nn = _norm_nombre(str(nombre), str(tipo))
-            if nn in {nf, nf2, nf3} or str(nombre).strip().lower() == entidad_filtro.strip().lower():
-                filtrados.append(p)
-        return filtrados
-    return targets
+    if not entidad_filtro:
+        return targets
+    filtrados: list[Path] = []
+    for p in targets:
+        fm, _ = _extraer_frontmatter_y_cuerpo(p.read_text(encoding="utf-8"))
+        if _coincide_entidad(entidad_filtro, fm, p.stem):
+            filtrados.append(p)
+    return filtrados
 
 
 def _resolver_entidad(
@@ -1018,6 +1090,12 @@ def verificar_terceros(
 
     if not targets:
         return informe
+
+    if entidad and len(targets) > 1:
+        nombres = ", ".join(p.name for p in targets)
+        informe.avisos.append(
+            f"⚠️ El filtro '{entidad}' matchea {len(targets)} archivos: {nombres}"
+        )
 
     cliente = ClienteWiki(client=client, lang=lang, min_interval_s=min_interval_s)
     try:
