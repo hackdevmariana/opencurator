@@ -2676,12 +2676,14 @@ def check_vigencia(
 @app.command("verify")
 @_manejar_errores
 def verify(
-    documento: str = typer.Argument(..., help="Documento (id o nombre de archivo)"),
+    documento: Optional[str] = typer.Argument(
+        None, help="Documento (id o nombre de archivo) para verificación de vigencia"
+    ),
     fuente: Optional[str] = typer.Option(
-        None, "--fuente", help="URL o referencia textual de la verificación"
+        None, "--fuente", help="URL o referencia textual de la verificación (vigencia)"
     ),
     confianza: str = typer.Option(
-        "medio", "--confianza", help="Nivel de confianza: alto, medio o bajo"
+        "medio", "--confianza", help="Nivel de confianza: alto, medio o bajo (vigencia)"
     ),
     caduca_en: Optional[str] = typer.Option(
         None, "--caduca-en", help="Fecha de caducidad (YYYY-MM-DD)"
@@ -2689,32 +2691,98 @@ def verify(
     verificador: Optional[str] = typer.Option(
         None, "--verificador", help="Slug del verificador (default: curador)"
     ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Persiste la verificación externa (Wikidata/Wikipedia/Wikiquote)"
+    ),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Ignora caché y fuerza re-verificación externa"
+    ),
+    entity: Optional[str] = typer.Option(
+        None, "--entity", help="Limita la verificación externa a esta entidad"
+    ),
+    lang: str = typer.Option(
+        "es", "--lang", help="Idioma de verificación externa (solo 'es' soportado)"
+    ),
 ) -> None:
-    """Marca un documento como verificado con trazabilidad, sin usar el LLM."""
-    caducidad: Optional[datetime] = None
-    if caduca_en is not None:
-        try:
-            dia = datetime.strptime(caduca_en, "%Y-%m-%d").date()
-        except ValueError:
-            raise ValueError(
-                f"'{caduca_en}' no es una fecha válida (formato YYYY-MM-DD)"
-            ) from None
-        caducidad = datetime(
-            dia.year, dia.month, dia.day, 23, 59, 59, tzinfo=timezone.utc
+    """Verifica documentos (vigencia) o enriquece drafts/perfiles con fuentes externas.
+
+    Sin DOCUMENTO: verifica externamente borradores/perfiles (_meta/queue_drafts, _meta/perfiles).
+    Con DOCUMENTO: marca vigencia del documento (comportamiento original).
+    """
+    # Modo verificación externa (Wikidata/Wikipedia/Wikiquote) cuando no hay documento posicional
+    # o cuando se usan flags propios de verificación externa.
+    externo_flags = apply or refresh or entity is not None or lang != "es"
+    # Compat: "oc verify <doc>" sin flags externos => vigencia (comportamiento original)
+    if documento is not None and not externo_flags:
+        # ¿parece un documento existente? delegar a vigencia
+        caducidad: Optional[datetime] = None
+        if caduca_en is not None:
+            try:
+                dia = datetime.strptime(caduca_en, "%Y-%m-%d").date()
+            except ValueError:
+                raise ValueError(
+                    f"'{caduca_en}' no es una fecha válida (formato YYYY-MM-DD)"
+                ) from None
+            caducidad = datetime(
+                dia.year, dia.month, dia.day, 23, 59, 59, tzinfo=timezone.utc
+            )
+        nombre = verificador if verificador is not None else _verificador_por_defecto()
+        actualizado = actualizar_vigencia(
+            Path.cwd(),
+            documento,
+            fuente=fuente,
+            confianza=confianza,
+            caduca_en=caducidad,
+            verificado_por=nombre,
         )
-    nombre = verificador if verificador is not None else _verificador_por_defecto()
-    actualizado = actualizar_vigencia(
-        Path.cwd(),
-        documento,
-        fuente=fuente,
-        confianza=confianza,
-        caduca_en=caducidad,
-        verificado_por=nombre,
-    )
-    rich.print(
-        f"[green]✓ Documento '{escape(actualizado.id)}' verificado "
-        f"(confianza: {actualizado.vigencia.nivel_confianza})[/green]"
-    )
+        rich.print(
+            f"[green]✓ Documento '{escape(actualizado.id)}' verificado "
+            f"(confianza: {actualizado.vigencia.nivel_confianza})[/green]"
+        )
+        return
+
+    # --- verificación externa ---
+    # Si se pasó un posicional junto con flags externos, interprétalo como --entity.
+    if documento is not None and entity is None:
+        entity = documento
+    base = Path.cwd()
+    if lang != "es":
+        rich.print("[red]Error: solo se soporta --lang es en esta versión.[/red]")
+        raise typer.Exit(2)
+    if not (base / "00_inbox").is_dir() or not (base / "10_docs").is_dir():
+        rich.print("[red]Error: proyecto no inicializado. Ejecuta `oc init` primero.[/red]")
+        raise typer.Exit(2)
+
+    from core.verification import verificar_terceros
+
+    informe = verificar_terceros(base, aplicar=apply, refresh=refresh, entidad=entity, lang=lang)
+    if not informe.resultados:
+        rich.print("[yellow]No se encontraron borradores ni perfiles para verificar.[/yellow]")
+        raise typer.Exit(0)
+
+    for aviso in informe.avisos:
+        rich.print(f"[yellow]Aviso: {escape(str(aviso))}[/yellow]")
+
+    tabla = Table()
+    tabla.add_column("Entidad")
+    tabla.add_column("Tipo")
+    tabla.add_column("Estado")
+    tabla.add_column("Q-id")
+    tabla.add_column("Confianza")
+    for r in informe.resultados:
+        v = r.verificacion
+        qid = (v.wikidata_qid if v and v.wikidata_qid else "-")
+        conf = (v.confianza if v and v.confianza else (v.razon if v and v.razon else "-"))
+        estado = "verificado" if (v and v.verificado) else "pendiente"
+        tabla.add_row(escape(r.nombre), escape(r.tipo), estado, escape(str(qid)), escape(str(conf)))
+    rich.print(tabla)
+
+    if apply:
+        escritos = sum(1 for r in informe.resultados if r.escrito)
+        rich.print(f"[green]✓ Verificación aplicada: {escritos} archivo(s) actualizados.[/green]")
+    else:
+        rich.print("[yellow]Dry-run: no se escribió ningún archivo. Usa --apply para persistir.[/yellow]")
+    raise typer.Exit(0)
 
 
 OPCIONES_REVIEW = {

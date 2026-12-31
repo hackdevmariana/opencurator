@@ -89,3 +89,58 @@ def test_to_frontmatter_round_trip_preserves_body():
     assert fm["origen"] == "queue"
     assert fm["generado"] == AHORA.isoformat().replace("+00:00", "Z") or fm["generado"] == AHORA.isoformat()
     PerfilDraft.model_validate(fm)
+
+
+def test_verificacion_none_is_omitted_from_frontmatter():
+    draft = PerfilDraft.model_validate(_datos())
+    fm = yaml.safe_load(draft.to_frontmatter().split("---")[1])
+    assert "verificacion" not in fm
+    # byte-identical: default-None no introduce la clave
+    texto = draft.to_frontmatter()
+    assert "verificacion:" not in texto
+
+
+def test_valid_verificacion_block_is_accepted():
+    draft = PerfilDraft.model_validate(
+        _datos(
+            verificacion={
+                "wikidata_qid": "Q172544",
+                "verificado": True,
+                "confianza": "alta",
+                "fecha_verificacion": AHORA,
+                "obras": [
+                    {
+                        "titulo": "Man, Economy, and State",
+                        "wikidata_qid": "Q3285599",
+                        "año": 1962,
+                        "verificado": True,
+                    }
+                ],
+            }
+        )
+    )
+    assert draft.verificacion is not None
+    assert draft.verificacion.wikidata_qid == "Q172544"
+    fm = yaml.safe_load(draft.to_frontmatter().split("---")[1])
+    assert fm["verificacion"]["verificado"] is True
+    assert fm["verificacion"]["obras"][0]["titulo"] == "Man, Economy, and State"
+
+
+def test_verificacion_unknown_field_rejected():
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        PerfilDraft.model_validate(
+            _datos(
+                verificacion={
+                    "verificado": True,
+                    "fecha_verificacion": AHORA,
+                    "campo_inventado": "x",
+                }
+            )
+        )
+
+
+def test_verificacion_missing_verificado_rejected():
+    with pytest.raises(ValidationError):
+        PerfilDraft.model_validate(
+            _datos(verificacion={"fecha_verificacion": AHORA, "wikidata_qid": "Q1"})
+        )

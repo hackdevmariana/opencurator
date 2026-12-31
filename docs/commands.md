@@ -331,19 +331,26 @@ Valida todos los documentos Markdown de 00_inbox/ y 10_docs/.
 
 ## `oc verify`
 
-Marca un documento como verificado con trazabilidad, sin usar el LLM.
+Verifica documentos (vigencia) o enriquece drafts/perfiles con fuentes externas.
+
+Sin DOCUMENTO: verifica externamente borradores/perfiles (_meta/queue_drafts, _meta/perfiles).
+Con DOCUMENTO: marca vigencia del documento (comportamiento original).
 
 
 **Argumentos:**
 
-- `documento` — Documento (id o nombre de archivo)
+- `documento` — Documento (id o nombre de archivo) para verificación de vigencia
 
 **Opciones:**
 
-- `--fuente` — URL o referencia textual de la verificación
-- `--confianza` — Nivel de confianza: alto, medio o bajo [default: medio]
+- `--fuente` — URL o referencia textual de la verificación (vigencia)
+- `--confianza` — Nivel de confianza: alto, medio o bajo (vigencia) [default: medio]
 - `--caduca-en` — Fecha de caducidad (YYYY-MM-DD)
 - `--verificador` — Slug del verificador (default: curador)
+- `--apply` — Persiste la verificación externa (Wikidata/Wikipedia/Wikiquote)
+- `--refresh` — Ignora caché y fuerza re-verificación externa
+- `--entity` — Limita la verificación externa a esta entidad
+- `--lang` — Idioma de verificación externa (solo 'es' soportado) [default: es]
 
 
 ---
