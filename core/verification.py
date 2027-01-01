@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 import yaml
@@ -69,6 +69,18 @@ class InformeVerificacion:
         return sum(1 for r in self.resultados if r.accion == "pendiente")
 
 
+@dataclass(frozen=True)
+class EventoProgresoVerificacion:
+    """Evento de progreso emitido por verificar_terceros (datos planos, sin Rich)."""
+
+    etapa: str  # "resolviendo" | "aplicando"
+    x: int
+    y: int
+    entidad: str
+    obras_k: Optional[int] = None
+    obras_n: Optional[int] = None
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -118,7 +130,11 @@ def _coincide_entidad(filtro: str, fm: Optional[dict[str, Any]], stem: str) -> b
     # 1) igualdad exacta en entidad
     entidad_val = fm.get("entidad")
     if isinstance(entidad_val, str) and entidad_val.strip():
-        if _norm_nombre(entidad_val, tipo) == filtro_norm_tipo or entidad_val.strip().lower() == filtro_raw:
+        if (
+            _norm_nombre(entidad_val, tipo) == filtro_norm_tipo
+            or entidad_val.strip().lower() == filtro_raw
+            or slugificar(entidad_val) == slugificar(filtro)
+        ):
             return True
 
     # 2) igualdad exacta en variantes
@@ -127,7 +143,11 @@ def _coincide_entidad(filtro: str, fm: Optional[dict[str, Any]], stem: str) -> b
         for v in variantes:
             if not isinstance(v, str) or not v.strip():
                 continue
-            if _norm_nombre(v, tipo) == filtro_norm_tipo or v.strip().lower() == filtro_raw:
+            if (
+                _norm_nombre(v, tipo) == filtro_norm_tipo
+                or v.strip().lower() == filtro_raw
+                or slugificar(v) == slugificar(filtro)
+            ):
                 return True
 
     # 3) slug: igualdad exacta (sin mínimo) o subsecuencia bidireccional (piso >=2 en el lado corto)
@@ -139,6 +159,9 @@ def _coincide_entidad(filtro: str, fm: Optional[dict[str, Any]], stem: str) -> b
         return True
     # igualdad directa raw contra stem (cubre --entity "murray-n-rothbard" literal)
     if stem.strip().lower() == filtro_raw:
+        return True
+    # igualdad por slug normalizado (cubre --entity en formato slug vs entidad en texto)
+    if slugificar(stem) == slugificar(filtro):
         return True
 
     # subsecuencia bidireccional: probar tokens de filtro normalizados por tipo y por forma slug
@@ -965,10 +988,15 @@ def _verificar_obras(
     now: datetime,
     refresh: bool,
     write_cache: bool = True,
+    progress: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[list[ObraVerificada], bool, list[str]]:
     resultados: list[ObraVerificada] = []
     obras_no_verificadas = False
     avisos: list[str] = []
+    total = sum(1 for obra in obras if str(obra.get("titulo") or "").strip())
+    if progress and total > 0:
+        progress(0, total)
+    k = 0
     for obra in obras:
         titulo = str(obra.get("titulo") or "").strip()
         if not titulo:
@@ -983,6 +1011,9 @@ def _verificar_obras(
             )
             obras_no_verificadas = True
             avisos.append(f"Obra '{titulo}': {exc.razon}")
+            k += 1
+            if progress:
+                progress(k, total)
             continue
 
         if ver.verificado and ver.wikidata_qid:
@@ -1009,6 +1040,9 @@ def _verificar_obras(
             )
             if ver.razon in {"verificacion_pendiente", "sin_conexion", "error_api"}:
                 obras_no_verificadas = True
+        k += 1
+        if progress:
+            progress(k, total)
     return resultados, obras_no_verificadas, avisos
 
 
@@ -1072,6 +1106,7 @@ def verificar_terceros(
     client: Optional[httpx.Client] = None,
     now: Optional[datetime] = None,
     min_interval_s: float = RATE_LIMIT_S,
+    progress_hook: Optional[Callable[[EventoProgresoVerificacion], None]] = None,
 ) -> InformeVerificacion:
     """Verifica borradores/perfiles contra Wikidata/Wikipedia/Wikiquote.
 
@@ -1120,8 +1155,22 @@ def verificar_terceros(
             nombre = str(fm.get("entidad") or ruta.stem)
             metas.append({"ruta": ruta, "fm": fm, "cuerpo": cuerpo, "tipo": tipo, "nombre": nombre})
 
+        # Progreso: Y = archivos procesables (tipo reconocido)
+        metas_procesables = [m for m in metas if m["tipo"] in ("autor", "obra", "concepto")]
+        total_y = len(metas_procesables)
+
+        def _emit(etapa: str, x: int, nombre_ev: str, obras_k: Optional[int] = None, obras_n: Optional[int] = None) -> None:
+            if progress_hook is None or total_y == 0:
+                return
+            progress_hook(
+                EventoProgresoVerificacion(
+                    etapa=etapa, x=x, y=total_y, entidad=nombre_ev, obras_k=obras_k, obras_n=obras_n
+                )
+            )
+
         # Pass 1
         resultados_pass1: dict[Path, tuple[VerificacionDraft, dict[str, Any], list[str]]] = {}
+        resueltos = 0
         for m in metas:
             if m["tipo"] not in ("autor", "concepto"):
                 continue
@@ -1154,6 +1203,8 @@ def verificar_terceros(
                     pay = _payload_fresco(payload_p, CACHE_PAYLOAD_TTL_DAYS, ahora)
                     if pay and not refresh:
                         mapa_autor_qid[_norm_nombre(m["nombre"], "autor")] = e["qid"]
+            resueltos += 1
+            _emit("resolviendo", resueltos, m["nombre"])
 
         # Pass 2: obras
         resultados_pass2: dict[Path, tuple[VerificacionDraft, dict[str, Any], list[str]]] = {}
@@ -1189,8 +1240,11 @@ def verificar_terceros(
             # si statements faltan después de search OK lo marcamos como verificado con obras_no_verificadas
             # (caso entidad obra: verificamos la obra misma; sus "obras" anidadas no aplican)
             resultados_pass2[m["ruta"]] = (ver, info, avisos)
+            resueltos += 1
+            _emit("resolviendo", resueltos, m["nombre"])
 
         # Aplicar resultados y enriquecer
+        aplicados = 0
         for m in metas:
             ruta = m["ruta"]
             tipo = m["tipo"]
@@ -1203,6 +1257,7 @@ def verificar_terceros(
                 ver, info, avisos_ent = resultados_pass2.get(ruta, (None, {}, []))
             if ver is None:
                 continue
+            aplicados += 1
             for a in avisos_ent:
                 informe.avisos.append(f"{nombre}: {a}")
 
@@ -1211,7 +1266,13 @@ def verificar_terceros(
             obras_verificadas: list[ObraVerificada] = []
             obras_no_verificadas = False
             avisos_obras: list[str] = []
+            lista_obras: list[dict[str, Any]] = []
             if isinstance(obras_fm, list) and obras_fm:
+                lista_obras = [o for o in obras_fm if isinstance(o, dict) and str(o.get("titulo", "")).strip()]
+            if lista_obras:
+                def _progreso_obra(k: int, n: int, *, _nombre: str = nombre, _x: int = aplicados) -> None:
+                    _emit("aplicando", _x, _nombre, obras_k=k, obras_n=n)
+
                 autor_qid_para_obras = None
                 if tipo == "autor" and ver.wikidata_qid:
                     autor_qid_para_obras = ver.wikidata_qid
@@ -1220,12 +1281,11 @@ def verificar_terceros(
                     autor_nombre = fm.get("autor")
                     if isinstance(autor_nombre, str):
                         autor_qid_para_obras = mapa_autor_qid.get(_norm_nombre(autor_nombre, "autor"))
-                # solo verificar obras si tenemos lista
-                lista_obras = [o for o in obras_fm if isinstance(o, dict) and str(o.get("titulo", "")).strip()]
-                if lista_obras:
-                    obras_verificadas, obras_no_verificadas, avisos_obras = _verificar_obras(
-                        cliente, lista_obras, autor_qid=autor_qid_para_obras, cache=cache, now=ahora, refresh=refresh, write_cache=aplicar
-                    )
+                obras_verificadas, obras_no_verificadas, avisos_obras = _verificar_obras(
+                    cliente, lista_obras, autor_qid=autor_qid_para_obras, cache=cache, now=ahora, refresh=refresh, write_cache=aplicar, progress=_progreso_obra
+                )
+            else:
+                _emit("aplicando", aplicados, nombre)
             for a in avisos_obras:
                 informe.avisos.append(f"{nombre}: {a}")
 

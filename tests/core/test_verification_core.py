@@ -456,3 +456,207 @@ def test_listar_targets_n_multiples(tmp_path: Path):
         p.write_text(f"---\n{yaml.safe_dump(fm, allow_unicode=True, sort_keys=False)}---\n\n## Resumen\n\nx\n", encoding="utf-8")
     sel = _listar_targets(base, "Huerta de Soto")
     assert len(sel) == 2
+
+
+# --- progress events (add-verify-progress) ---
+
+
+def _handler_rothbard(request: httpx.Request):
+    url = str(request.url)
+    if "wbsearchentities" in url:
+        return httpx.Response(200, json={"search": [{"id": "Q297079", "label": "Murray Rothbard"}]})
+    if "/entities/items/Q297079" in url and "statements" not in url:
+        return httpx.Response(200, json={"id": "Q297079", "labels": {"es": "Murray Rothbard"}, "statements": {}})
+    if "wikipedia.org" in url:
+        return httpx.Response(200, json={"query": {"pages": {"1": {"title": "Murray Rothbard", "extract": "Eco.", "fullurl": "https://es.wikipedia.org/wiki/Murray_Rothbard", "revisions": [{"timestamp": "2024-01-01T00:00:00Z"}]}}}})
+    if "wikiquote.org" in url:
+        return httpx.Response(200, json={"query": {"pages": {"1": {"missing": ""}}}})
+    return httpx.Response(404, json={})
+
+
+def _client(handler=_handler_rothbard):
+    return httpx.Client(transport=_mock_transport(handler), headers={"User-Agent": USER_AGENT})
+
+
+def test_progress_p1_p2_secuencia_y_orden(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    # targets order: drafts then perfiles, each sorted. Create: autor draft, obra draft, concepto draft.
+    _draft(base / "_meta/queue_drafts/aaa-autor.md", entidad="A Autor", tipo="autor")
+    _draft(base / "_meta/queue_drafts/bbb-obra.md", entidad="B Obra", tipo="obra")
+    _draft(base / "_meta/queue_drafts/ccc-concepto.md", entidad="C Concepto", tipo="concepto")
+
+    def handler(request: httpx.Request):
+        url = str(request.url)
+        if "wbsearchentities" in url:
+            q = request.url.params.get("search", "")
+            qid = "Q1" if "Autor" in q else "Q2" if "Obra" in q else "Q3"
+            return httpx.Response(200, json={"search": [{"id": qid, "label": q}]})
+        if "/entities/items/" in url and "statements" not in url:
+            qid = url.split("/items/")[-1].split(".")[0]
+            return httpx.Response(200, json={"id": qid, "labels": {"es": qid}, "statements": {}})
+        if "wikipedia.org" in url:
+            return httpx.Response(200, json={"query": {"pages": {"1": {"title": "T", "extract": "E.", "fullurl": "https://es.wikipedia.org/wiki/T", "revisions": [{"timestamp": "2024-01-01T00:00:00Z"}]}}}})
+        if "wikiquote.org" in url:
+            return httpx.Response(200, json={"query": {"pages": {"1": {"missing": ""}}}})
+        return httpx.Response(404, json={})
+
+    eventos = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(handler), min_interval_s=0, progress_hook=eventos.append)
+
+    resol = [e for e in eventos if e.etapa == "resolviendo"]
+    apl = [e for e in eventos if e.etapa == "aplicando"]
+    assert len(resol) == 3
+    assert [(e.x, e.y, e.entidad) for e in resol] == [(1, 3, "A Autor"), (2, 3, "C Concepto"), (3, 3, "B Obra")]
+    # apply in targets order (aaa, bbb, ccc)
+    assert [(e.x, e.y, e.entidad) for e in apl if e.obras_k is None or e.obras_k == 0] == [(1, 3, "A Autor"), (2, 3, "B Obra"), (3, 3, "C Concepto")]
+    # cada archivo aparece una vez como x en apply
+    assert [e.x for e in apl if (e.obras_k is None or e.obras_k == 0)] == [1, 2, 3]
+
+
+def test_progress_p3_dry_run_y_apply_identicos(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")
+
+    def run(aplicar: bool):
+        # refresh para que no dependa de cache entre corridas
+        ev = []
+        verificar_terceros(base, aplicar=aplicar, refresh=True, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+        return [(e.etapa, e.x, e.y, e.entidad, e.obras_k, e.obras_n) for e in ev]
+
+    assert run(False) == run(True)
+
+
+def test_progress_p4_sin_targets_no_eventos(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    assert ev == []
+
+
+def test_progress_p5_sin_frontmatter_excluido(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/bueno.md", entidad="Murray Rothbard", tipo="autor")
+    p = base / "_meta/queue_drafts/malo.md"
+    p.write_text("sin frontmatter\n", encoding="utf-8")
+    ev = []
+    informe = verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    assert [e.entidad for e in ev] == ["Murray Rothbard", "Murray Rothbard"]  # resolviendo + aplicando
+    assert any("sin frontmatter" in a for a in informe.avisos)
+
+
+def test_progress_p6_tipo_no_reconocido_excluido(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/bueno.md", entidad="Murray Rothbard", tipo="autor")
+    raro = base / "_meta/queue_drafts/raro.md"
+    raro.write_text("---\nentidad: Raro\ntipo: revista\n---\n\nCuerpo\n", encoding="utf-8")
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    assert all(e.entidad != "Raro" for e in ev)
+    assert all(e.y == 1 for e in ev)
+
+
+def test_progress_p7_entity_filtra_y(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")
+    _draft(base / "_meta/queue_drafts/b.md", entidad="Otro Autor", tipo="autor")
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append, entidad="murray-rothbard")
+    assert all(e.y == 1 for e in ev)
+    assert [e.entidad for e in ev] == ["Murray Rothbard", "Murray Rothbard"]
+
+
+def test_progress_p8_fallback_stem(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    # frontmatter sin 'entidad' pero parseable? PerfilDraft requiere entidad; usamos un archivo de perfil libre
+    p = base / "_meta/perfiles/sin-entidad.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("---\ntipo: concepto\n---\n\nTexto\n", encoding="utf-8")
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    assert ev[0].entidad == "sin-entidad"
+
+
+def test_progress_p9_determinismo(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")
+    _draft(base / "_meta/queue_drafts/b.md", entidad="Otro", tipo="concepto")
+
+    def run():
+        ev = []
+        verificar_terceros(base, aplicar=False, refresh=True, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+        return [(e.etapa, e.x, e.y, e.entidad, e.obras_k, e.obras_n) for e in ev]
+
+    assert run() == run()
+
+
+def test_progress_p10_sin_hook_comportamiento_identico(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")
+    sin_hook = verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0)
+    # segunda corrida con hook no debe cambiar resultados
+    base2 = tmp_path / "b"
+    (base2 / "00_inbox").mkdir(parents=True); (base2 / "10_docs").mkdir(parents=True)
+    _draft(base2 / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")
+    ev = []
+    con_hook = verificar_terceros(base2, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    assert len(sin_hook.resultados) == len(con_hook.resultados) == 1
+    assert sin_hook.resultados[0].accion == con_hook.resultados[0].accion
+    assert sin_hook.resultados[0].nombre == con_hook.resultados[0].nombre
+    assert len(ev) == 2  # resolviendo + aplicando
+
+
+def test_progress_p11_obras_subeventos(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(
+        base / "_meta/queue_drafts/autor.md",
+        entidad="Murray Rothbard",
+        tipo="autor",
+        obras=[
+            {"titulo": "Man, Economy, and State"},
+            {"titulo": "The Ethics of Liberty"},
+        ],
+    )
+
+    def handler(request: httpx.Request):
+        url = str(request.url)
+        if "wbsearchentities" in url:
+            q = request.url.params.get("search", "")
+            if "Rothbard" in q:
+                return httpx.Response(200, json={"search": [{"id": "Q297079", "label": "Murray Rothbard"}]})
+            return httpx.Response(200, json={"search": [{"id": "Q999", "label": q}]})
+        if "/entities/items/" in url and "statements" not in url:
+            qid = url.split("/items/")[-1].split(".")[0]
+            return httpx.Response(200, json={"id": qid, "labels": {"es": qid}, "statements": {}})
+        if "wikipedia.org" in url:
+            return httpx.Response(200, json={"query": {"pages": {"1": {"title": "T", "extract": "E.", "fullurl": "https://es.wikipedia.org/wiki/T", "revisions": [{"timestamp": "2024-01-01T00:00:00Z"}]}}}})
+        if "wikiquote.org" in url:
+            return httpx.Response(200, json={"query": {"pages": {"1": {"missing": ""}}}})
+        return httpx.Response(404, json={})
+
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(handler), min_interval_s=0, progress_hook=ev.append)
+    apl = [e for e in ev if e.etapa == "aplicando"]
+    # k=0,1,2
+    assert [(e.obras_k, e.obras_n) for e in apl] == [(0, 2), (1, 2), (2, 2)]
+    assert all(e.x == 1 and e.y == 1 for e in apl)
+
+
+def test_progress_p12_sin_obras_evento_unico(tmp_path: Path):
+    base = tmp_path
+    (base / "00_inbox").mkdir(); (base / "10_docs").mkdir()
+    _draft(base / "_meta/queue_drafts/a.md", entidad="Murray Rothbard", tipo="autor")  # sin obras
+    ev = []
+    verificar_terceros(base, aplicar=False, now=NOW, client=_client(), min_interval_s=0, progress_hook=ev.append)
+    apl = [e for e in ev if e.etapa == "aplicando"]
+    assert len(apl) == 1
+    assert apl[0].obras_k is None and apl[0].obras_n is None

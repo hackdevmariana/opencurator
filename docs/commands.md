@@ -334,12 +334,15 @@ Valida todos los documentos Markdown de 00_inbox/ y 10_docs/.
 Verifica documentos (vigencia) o enriquece drafts/perfiles con fuentes externas.
 
 Sin DOCUMENTO: verifica externamente borradores/perfiles (_meta/queue_drafts, _meta/perfiles).
-Con DOCUMENTO: marca vigencia del documento (comportamiento original).
+Con DOCUMENTO: marca vigencia del documento (por id, stem o ruta a un documento gestionado).
+
+En modo externo el progreso por archivo se emite en stderr (TTY: reemplazo en línea;
+non-TTY: una línea por evento, sin ANSI). `--quiet` suprime progreso y avisos.
 
 
 **Argumentos:**
 
-- `documento` — Documento (id o nombre de archivo) para verificación de vigencia
+- `documento` — Documento (id, nombre de archivo o ruta) para verificación de vigencia
 
 **Opciones:**
 
@@ -351,6 +354,7 @@ Con DOCUMENTO: marca vigencia del documento (comportamiento original).
 - `--refresh` — Ignora caché y fuerza re-verificación externa
 - `--entity` — Limita la verificación externa a esta entidad
 - `--lang` — Idioma de verificación externa (solo 'es' soportado) [default: es]
+- `--quiet` — Suprime progreso y avisos (conserva tabla y estado final)
 
 
 ---
