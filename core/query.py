@@ -16,6 +16,7 @@ on Rich or Typer.
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from collections import Counter
@@ -364,6 +365,72 @@ def detectar_candidatos(base: Path) -> list[ParCandidato]:
     )
 
 
+def _es_candidato_ruta(arg: str) -> bool:
+    """True when ``arg`` should be treated as a vigencia file-path candidate.
+
+    A candidate is path-like (contains a path separator or ends with ``.md``,
+    case-insensitive) AND resolves to an existing regular file. Relative paths
+    are resolved against ``Path.cwd()``; symlinks are followed. Directories,
+    broken symlinks and non-path-like arguments are not candidates (D2).
+    """
+    path_like = ("/" in arg) or (os.sep in arg) or arg.lower().endswith(".md")
+    if not path_like:
+        return False
+    ruta = Path(arg)
+    if not ruta.is_absolute():
+        ruta = Path.cwd() / ruta
+    return ruta.is_file()
+
+
+def _resolver_ruta_candidata_vigencia(arg: str) -> Path:
+    """Resolve a path-like candidate argument to an absolute ``Path``."""
+    ruta = Path(arg)
+    if not ruta.is_absolute():
+        ruta = Path.cwd() / ruta
+    return ruta
+
+
+def _extraer_identidad_hint(ruta: Path) -> str | None:
+    """Return the ``entidad`` frontmatter string for the E_NOTDOC hint, or ``None``.
+
+    Defensive: any read/parse failure or non-string/empty ``entidad`` yields
+    ``None`` so the caller falls back to the file stem (D4).
+    """
+    try:
+        contenido = ruta.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    entidad = _entidad_frontmatter(contenido)
+    if isinstance(entidad, str) and entidad.strip():
+        return entidad.strip()
+    return None
+
+
+def _es_documento_vigencia_reconocido(base: Path, ruta: Path) -> bool:
+    """True when ``ruta`` is a recognized managed vigencia document.
+
+    Recognized only when it is a ``*.md`` file directly inside ``base/00_inbox``
+    or ``base/10_docs`` (non-recursive, same managed set as vigencia) and its
+    frontmatter parses as a valid ``DocumentoMetadata`` (D7).
+    """
+    resuelta = ruta.resolve()
+    for directorio in (base / INBOX, base / DOCS):
+        dir_resuelto = directorio.resolve()
+        if resuelta.parent == dir_resuelto and resuelta.suffix.lower() == ".md":
+            cargado = _cargar_documento(resuelta)
+            return cargado is not None
+    return False
+
+
+def _esta_en_directorio_gestionado(base: Path, ruta: Path) -> bool:
+    """True when ``ruta`` is directly inside a managed vigencia directory."""
+    resuelta = ruta.resolve()
+    for directorio in (base / INBOX, base / DOCS):
+        if resuelta.parent == directorio.resolve():
+            return True
+    return False
+
+
 def _resolver_documento(
     base: Path, id_o_nombre: str
 ) -> tuple[Path, DocumentoMetadata, str]:
@@ -423,7 +490,9 @@ def actualizar_vigencia(
 
     ``fuente_verificacion`` and ``caduca_en`` are only overwritten when their
     argument is given; the previous values survive otherwise. ``confianza`` is
-    validated before any write.
+    validated before any write. Path-like arguments that resolve to an existing
+    regular file are handled as file paths in vigencia mode (spec:
+    ``fix-verify-vigencia-paths``); ``_resolver_documento`` remains unchanged.
     """
     if confianza not in NIVELES_CONFIANZA_VERIFICACION:
         raise ValueError(
@@ -432,7 +501,25 @@ def actualizar_vigencia(
         )
     if not verificado_por.strip():
         raise ValueError("'verificado_por' no puede estar vacío")
-    ruta, doc, cuerpo = _resolver_documento(base, id_o_nombre)
+    if _es_candidato_ruta(id_o_nombre):
+        ruta_candidata = _resolver_ruta_candidata_vigencia(id_o_nombre)
+        if _es_documento_vigencia_reconocido(base, ruta_candidata):
+            cargado = _cargar_documento(ruta_candidata.resolve())
+            assert cargado is not None  # reconocido implica parseable
+            doc, cuerpo = cargado
+            ruta = ruta_candidata.resolve()
+        elif _esta_en_directorio_gestionado(base, ruta_candidata):
+            raise FileNotFoundError(
+                f"'{id_o_nombre}' existe pero su frontmatter no es un documento válido."
+            )
+        else:
+            identidad = _extraer_identidad_hint(ruta_candidata) or ruta_candidata.stem
+            raise FileNotFoundError(
+                f"'{id_o_nombre}' existe pero no es un documento de vigencia. "
+                f'Para verificarlo usa: oc verify --entity "{identidad}"'
+            )
+    else:
+        ruta, doc, cuerpo = _resolver_documento(base, id_o_nombre)
     cambios: dict[str, Any] = {
         "fecha_verificacion": _instante(ahora),
         "estado": "vigente",

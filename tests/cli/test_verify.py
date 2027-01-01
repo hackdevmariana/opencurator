@@ -164,3 +164,141 @@ def test_verify_sin_proyecto_falla(runner, sin_proyecto):
     assert resultado.exit_code == 2
     assert "Error:" in resultado.output
     assert "oc init" in resultado.output
+
+
+# ---------------------------------------------------------------------------
+# resolución por ruta en modo vigencia (spec: fix-verify-vigencia-paths)
+# ---------------------------------------------------------------------------
+
+
+def _normalizar(salida: str) -> str:
+    return " ".join(salida.split())
+
+
+def test_verify_ruta_absoluta_a_draft_falla_con_hint(runner, proyecto):
+    draft = proyecto / "_meta" / "queue_drafts" / "jesus-huerta-de-soto.md"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text(
+        '---\nentidad: "Jesús Huerta de Soto"\ntipo: autor\n---\nCuerpo.\n',
+        encoding="utf-8",
+    )
+    antes = draft.read_bytes()
+    arg = str(draft)
+
+    resultado = runner.invoke(app, ["verify", arg])
+
+    salida = _normalizar(resultado.output)
+    assert resultado.exit_code == 2
+    assert "Error:" in salida
+    assert (
+        f"'{arg}' existe pero no es un documento de vigencia. "
+        'Para verificarlo usa: oc verify --entity "Jesús Huerta de Soto"'
+    ) in salida
+    assert "No existe el documento" not in salida
+    assert draft.read_bytes() == antes
+
+
+def test_verify_ruta_relativa_a_perfil_falla_con_hint_stem(runner, proyecto):
+    perfil = proyecto / "_meta" / "perfiles" / "friedrich-hayek.md"
+    perfil.parent.mkdir(parents=True, exist_ok=True)
+    perfil.write_text("---\ntipo: concepto\n---\nCuerpo.\n", encoding="utf-8")
+    antes = perfil.read_bytes()
+    arg = "_meta/perfiles/friedrich-hayek.md"
+
+    resultado = runner.invoke(app, ["verify", arg])
+
+    salida = _normalizar(resultado.output)
+    assert resultado.exit_code == 2
+    assert "Error:" in salida
+    assert (
+        f"'{arg}' existe pero no es un documento de vigencia. "
+        'Para verificarlo usa: oc verify --entity "friedrich-hayek"'
+    ) in salida
+    assert "No existe el documento" not in salida
+    assert perfil.read_bytes() == antes
+
+
+def test_verify_ruta_absoluta_a_documento_valido(runner, proyecto):
+    ruta = _escribir_doc(proyecto / "10_docs", "Alfa", "alfa")
+    _, cuerpo_antes = leer_documento(proyecto, "alfa")
+
+    resultado = runner.invoke(app, ["verify", str(ruta)])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ Documento 'alfa' verificado" in resultado.output
+    assert "(confianza: medio)" in resultado.output
+    assert leer_documento(proyecto, "alfa")[1] == cuerpo_antes
+
+
+def test_verify_ruta_relativa_a_documento_valido(runner, proyecto):
+    _escribir_doc(proyecto / "00_inbox", "Alfa", "alfa")
+
+    resultado = runner.invoke(app, ["verify", "00_inbox/alfa.md"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ Documento 'alfa' verificado" in resultado.output
+
+
+def test_verify_ruta_absoluta_con_quiet_mantiene_comportamiento(runner, proyecto):
+    ruta = _escribir_doc(proyecto / "10_docs", "Alfa", "alfa")
+
+    resultado = runner.invoke(app, ["verify", str(ruta), "--quiet"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ Documento 'alfa' verificado" in resultado.output
+
+
+def test_verify_ruta_en_directorio_gestionado_invalido(runner, proyecto):
+    roto = proyecto / "10_docs" / "roto.md"
+    roto.write_text("sin frontmatter\n", encoding="utf-8")
+    antes = roto.read_bytes()
+    arg = "10_docs/roto.md"
+
+    resultado = runner.invoke(app, ["verify", arg])
+
+    salida = _normalizar(resultado.output)
+    assert resultado.exit_code == 2
+    assert (
+        f"Error: '{arg}' existe pero su frontmatter no es un documento válido."
+    ) in salida
+    assert "--entity" not in salida
+    assert roto.read_bytes() == antes
+
+
+def test_verify_ruta_inexistente_mantiene_mensaje(runner, proyecto):
+    resultado = runner.invoke(app, ["verify", "no/existe.md"])
+
+    assert resultado.exit_code == 2
+    assert _normalizar(resultado.output) == (
+        "Error: No existe el documento 'no/existe.md'."
+    )
+
+
+def test_verify_directorio_no_es_candidato(runner, proyecto):
+    arg = str(proyecto / "10_docs")
+
+    resultado = runner.invoke(app, ["verify", arg])
+
+    assert resultado.exit_code == 2
+    assert f"No existe el documento '{arg}'." in _normalizar(resultado.output)
+
+
+def test_verify_symlink_a_documento_valido(runner, proyecto):
+    objetivo = _escribir_doc(proyecto / "10_docs", "Alfa", "alfa")
+    enlace = proyecto / "10_docs" / "enlace-alfa.md"
+    enlace.symlink_to(objetivo)
+
+    resultado = runner.invoke(app, ["verify", str(enlace)])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "✓ Documento 'alfa' verificado" in resultado.output
+
+
+def test_verify_symlink_roto_falla_como_no_existente(runner, proyecto):
+    enlace = proyecto / "10_docs" / "roto-link.md"
+    enlace.symlink_to(proyecto / "10_docs" / "ausente.md")
+
+    resultado = runner.invoke(app, ["verify", str(enlace)])
+
+    assert resultado.exit_code == 2
+    assert f"No existe el documento '{enlace}'." in _normalizar(resultado.output)

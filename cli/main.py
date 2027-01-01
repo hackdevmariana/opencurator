@@ -2673,11 +2673,71 @@ def check_vigencia(
     rich.print(f"[yellow]Aviso: {len(pendientes)} documentos vencidos[/yellow]")
 
 
+def _truncar_entidad_progreso(nombre: str, max_len: int) -> str:
+    if len(nombre) <= max_len:
+        return nombre
+    if max_len <= 1:
+        return nombre[:max_len]
+    cut = nombre[: max_len - 1].rstrip()
+    sp = cut.rfind(" ")
+    # preservar límite de palabra si no queda demasiado corto
+    if sp >= max(5, (max_len - 1) // 2):
+        cut = cut[:sp].rstrip()
+    return cut + "…"
+
+
+def _formatear_progreso_verify(ev: Any, width: int) -> str:
+    etapa = "Resolviendo" if getattr(ev, "etapa", "") == "resolviendo" else "Aplicando"
+    x = getattr(ev, "x", 0)
+    y = getattr(ev, "y", 0)
+    entidad = str(getattr(ev, "entidad", ""))
+    obras_k = getattr(ev, "obras_k", None)
+    obras_n = getattr(ev, "obras_n", None)
+    prefix = f"{etapa} {x}/{y}: "
+    suffix_obras = f" (obras {obras_k}/{obras_n})" if obras_n is not None else ""
+    tail = "..."
+    fijo = len(prefix) + len(suffix_obras) + len(tail)
+    disponible = max(10, width - fijo)
+    entidad_txt = _truncar_entidad_progreso(entidad, disponible)
+    return f"{prefix}{entidad_txt}{suffix_obras}{tail}"
+
+
+def _crear_hook_progreso(
+    stream: Any, *, is_tty: bool, width: int
+) -> tuple[Callable[[Any], None], Callable[[], None]]:
+    """Crea (hook, finalizar) para progreso de verify en stderr.
+
+    - TTY: reemplaza en línea con `\\r` y limpia cola (`\\x1b[K`), sin newline por evento.
+    - non-TTY: una línea plana por evento, sin `\\r` ni ANSI.
+    - finalizar(): emite un newline final solo en TTY si hubo al menos un evento.
+    """
+    activo = {"valor": False}
+
+    def _hook(ev: Any) -> None:
+        linea = _formatear_progreso_verify(ev, width)
+        if is_tty:
+            stream.write("\r" + linea + "\x1b[K")
+            stream.flush()
+        else:
+            stream.write(linea + "\n")
+            stream.flush()
+        activo["valor"] = True
+
+    def _finalizar() -> None:
+        if is_tty and activo["valor"]:
+            stream.write("\n")
+            stream.flush()
+            activo["valor"] = False
+
+    return _hook, _finalizar
+
+
 @app.command("verify")
 @_manejar_errores
 def verify(
     documento: Optional[str] = typer.Argument(
-        None, help="Documento (id o nombre de archivo) para verificación de vigencia"
+        None,
+        help="Documento (id, nombre de archivo o ruta) para verificación de vigencia",
     ),
     fuente: Optional[str] = typer.Option(
         None, "--fuente", help="URL o referencia textual de la verificación (vigencia)"
@@ -2703,11 +2763,17 @@ def verify(
     lang: str = typer.Option(
         "es", "--lang", help="Idioma de verificación externa (solo 'es' soportado)"
     ),
+    quiet: bool = typer.Option(
+        False, "--quiet", help="Suprime progreso y avisos (conserva tabla y estado final)"
+    ),
 ) -> None:
     """Verifica documentos (vigencia) o enriquece drafts/perfiles con fuentes externas.
 
     Sin DOCUMENTO: verifica externamente borradores/perfiles (_meta/queue_drafts, _meta/perfiles).
-    Con DOCUMENTO: marca vigencia del documento (comportamiento original).
+    Con DOCUMENTO: marca vigencia del documento (por id, stem o ruta a un documento gestionado).
+
+    En modo externo el progreso por archivo se emite en stderr (TTY: reemplazo en línea;
+    non-TTY: una línea por evento, sin ANSI). `--quiet` suprime progreso y avisos.
     """
     # Modo verificación externa (Wikidata/Wikipedia/Wikiquote) cuando no hay documento posicional
     # o cuando se usan flags propios de verificación externa.
@@ -2755,13 +2821,31 @@ def verify(
 
     from core.verification import verificar_terceros
 
-    informe = verificar_terceros(base, aplicar=apply, refresh=refresh, entidad=entity, lang=lang)
+    hook = None
+    finalizar_progreso = lambda: None
+
+    if not quiet:
+        import shutil as _shutil
+
+        err_stream = sys.stderr
+        is_tty = bool(getattr(err_stream, "isatty", lambda: False)())
+        width = _shutil.get_terminal_size((80, 20)).columns
+        hook, finalizar_progreso = _crear_hook_progreso(err_stream, is_tty=is_tty, width=width)
+
+    try:
+        informe = verificar_terceros(
+            base, aplicar=apply, refresh=refresh, entidad=entity, lang=lang, progress_hook=hook
+        )
+    finally:
+        finalizar_progreso()
+
     if not informe.resultados:
         rich.print("[yellow]No se encontraron borradores ni perfiles para verificar.[/yellow]")
         raise typer.Exit(0)
 
-    for aviso in informe.avisos:
-        rich.print(f"[yellow]Aviso: {escape(str(aviso))}[/yellow]")
+    if not quiet:
+        for aviso in informe.avisos:
+            rich.print(f"[yellow]Aviso: {escape(str(aviso))}[/yellow]")
 
     tabla = Table()
     tabla.add_column("Entidad")

@@ -1318,6 +1318,149 @@ def test_actualizar_vigencia_desconocido_o_sin_proyecto_falla(tmp_path: Path):
         actualizar_vigencia(tmp_path / "sin-proyecto", "alfa")
 
 
+# ---------------------------------------------------------------------------
+# vigencia por ruta de archivo (spec: fix-verify-vigencia-paths)
+# ---------------------------------------------------------------------------
+
+
+def test_actualizar_vigencia_ruta_absoluta_valida(proyecto: Path):
+    ruta = _escribir_vigente(proyecto / "10_docs", "Alfa", "alfa")
+    otra = _escribir_vigente(proyecto / "00_inbox", "Beta", "beta")
+    _, cuerpo_antes = leer_documento(proyecto, "alfa")
+    bytes_antes = ruta.read_bytes()
+    otros_bytes = otra.read_bytes()
+    arg = str(ruta.resolve())
+
+    doc = actualizar_vigencia(proyecto, arg, confianza="alto", ahora=AHORA)
+
+    assert doc.id == "alfa"
+    assert doc.vigencia.fecha_verificacion == AHORA
+    assert doc.vigencia.nivel_confianza == "alto"
+    _, cuerpo_despues = leer_documento(proyecto, "alfa")
+    assert cuerpo_despues == cuerpo_antes
+    assert ruta.read_bytes() != bytes_antes
+    assert otra.read_bytes() == otros_bytes
+
+
+def test_actualizar_vigencia_ruta_relativa_valida(
+    proyecto: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ruta = _escribir_vigente(proyecto / "00_inbox", "Alfa", "alfa")
+    _, cuerpo_antes = leer_documento(proyecto, "alfa")
+    monkeypatch.chdir(proyecto)
+
+    doc = actualizar_vigencia(proyecto, "00_inbox/alfa.md", ahora=AHORA)
+
+    assert doc.id == "alfa"
+    assert doc.vigencia.fecha_verificacion == AHORA
+    assert leer_documento(proyecto, "alfa")[1] == cuerpo_antes
+
+
+def test_actualizar_vigencia_ruta_a_draft_con_entidad_falla_con_hint(proyecto: Path):
+    draft = proyecto / "_meta" / "queue_drafts" / "jesus-huerta-de-soto.md"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text(
+        '---\nentidad: "Jesús Huerta de Soto"\ntipo: autor\n---\nCuerpo.\n',
+        encoding="utf-8",
+    )
+    antes = draft.read_bytes()
+    arg = str(draft.resolve())
+
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, arg, ahora=AHORA)
+
+    assert str(exc.value) == (
+        f"'{arg}' existe pero no es un documento de vigencia. "
+        'Para verificarlo usa: oc verify --entity "Jesús Huerta de Soto"'
+    )
+    assert draft.read_bytes() == antes
+
+
+def test_actualizar_vigencia_ruta_sin_entidad_cae_al_stem(proyecto: Path):
+    perfil = proyecto / "_meta" / "perfiles" / "friedrich-hayek.md"
+    perfil.parent.mkdir(parents=True, exist_ok=True)
+    perfil.write_text("---\ntipo: concepto\n---\nCuerpo.\n", encoding="utf-8")
+    antes = perfil.read_bytes()
+    arg = str(perfil.resolve())
+
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, arg, ahora=AHORA)
+
+    assert str(exc.value) == (
+        f"'{arg}' existe pero no es un documento de vigencia. "
+        'Para verificarlo usa: oc verify --entity "friedrich-hayek"'
+    )
+    assert perfil.read_bytes() == antes
+
+
+def test_actualizar_vigencia_ruta_en_directorio_gestionado_invalido(proyecto: Path):
+    roto = proyecto / "10_docs" / "roto.md"
+    roto.write_text("sin frontmatter\n", encoding="utf-8")
+    antes = roto.read_bytes()
+    arg = str(roto.resolve())
+
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, arg, ahora=AHORA)
+
+    assert str(exc.value) == (
+        f"'{arg}' existe pero su frontmatter no es un documento válido."
+    )
+    assert roto.read_bytes() == antes
+
+
+def test_actualizar_vigencia_ruta_inexistente_mantiene_mensaje(proyecto: Path):
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, "no/existe.md", ahora=AHORA)
+
+    assert str(exc.value) == "No existe el documento 'no/existe.md'."
+
+
+def test_actualizar_vigencia_directorio_no_es_candidato(proyecto: Path):
+    arg = str((proyecto / "10_docs").resolve())
+
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, arg, ahora=AHORA)
+
+    assert str(exc.value) == f"No existe el documento '{arg}'."
+
+
+def test_actualizar_vigencia_symlink_a_documento_valido(proyecto: Path):
+    objetivo = _escribir_vigente(proyecto / "10_docs", "Alfa", "alfa")
+    enlace = proyecto / "10_docs" / "enlace-alfa.md"
+    enlace.symlink_to(objetivo)
+    _, cuerpo_antes = leer_documento(proyecto, "alfa")
+
+    doc = actualizar_vigencia(proyecto, str(enlace), ahora=AHORA)
+
+    assert doc.id == "alfa"
+    assert doc.vigencia.fecha_verificacion == AHORA
+    assert leer_documento(proyecto, "alfa")[1] == cuerpo_antes
+
+
+def test_actualizar_vigencia_symlink_roto_falla_como_no_existente(proyecto: Path):
+    enlace = proyecto / "10_docs" / "roto-link.md"
+    enlace.symlink_to(proyecto / "10_docs" / "ausente.md")
+    arg = str(enlace)
+
+    with pytest.raises(FileNotFoundError) as exc:
+        actualizar_vigencia(proyecto, arg, ahora=AHORA)
+
+    assert str(exc.value) == f"No existe el documento '{arg}'."
+
+
+def test_actualizar_vigencia_id_no_path_like_no_tiene_shadowing(proyecto: Path):
+    _escribir_vigente(proyecto / "10_docs", "Alfa", "alfa")
+    shadow = proyecto / "alfa"
+    shadow.write_text("archivo sin extension\n", encoding="utf-8")
+    antes = shadow.read_bytes()
+
+    doc = actualizar_vigencia(proyecto, "alfa", ahora=AHORA)
+
+    assert doc.id == "alfa"
+    assert doc.vigencia.fecha_verificacion == AHORA
+    assert shadow.read_bytes() == antes
+
+
 def test_estadisticas_cuenta_vencidos_y_confianza(proyecto: Path):
     _escribir_vigente(
         proyecto / "00_inbox",
