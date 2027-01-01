@@ -155,6 +155,42 @@ class ResultadoProcesoCola:
         return sum(1 for item in self.items if item.estado == "error")
 
 
+@dataclass(frozen=True)
+class ResultadoRetype:
+    """Resultado de ``cambiar_tipo``."""
+
+    entidad: str
+    tipo_anterior: str
+    tipo_nuevo: str
+    estado: str
+    meta_autor_eliminada: Optional[str] = None
+    duplicado_linea: Optional[str] = None
+
+    @property
+    def cambiado(self) -> bool:
+        return self.duplicado_linea is None and self.tipo_anterior != self.tipo_nuevo
+
+    @property
+    def hubo_errores(self) -> bool:
+        return any(item.estado == "error" for item in self.items)
+
+    @property
+    def procesados(self) -> int:
+        return sum(1 for item in self.items if item.estado == "procesado")
+
+    @property
+    def ya_existe(self) -> int:
+        return sum(1 for item in self.items if item.estado == "ya_existe")
+
+    @property
+    def clarificaciones(self) -> int:
+        return sum(1 for item in self.items if item.estado == "necesita_clarificación")
+
+    @property
+    def errores(self) -> int:
+        return sum(1 for item in self.items if item.estado == "error")
+
+
 @dataclass
 class _EstadoLineas:
     """Líneas crudas + ítems parseados, para reescribir solo líneas tocadas."""
@@ -465,6 +501,95 @@ def eliminar_item(ruta_proyecto: Path = Path("."), indice: int = 0) -> ItemCola:
     del estado.lineas[fila]
     _escribir_estado(ruta, estado)
     return item
+
+
+def _quitar_meta_de_linea(linea: str, clave: str, valor: str) -> str:
+    """Elimina un segmento de meta preservando el resto de la línea byte a byte."""
+    fin = _fin_linea(linea)
+    cuerpo = linea[: len(linea) - len(fin)] if fin else linea
+    token = f"{SEPARADOR_PARES}{clave}: {valor}"
+    if token in cuerpo:
+        return cuerpo.replace(token, "", 1) + fin
+    token_first = f"{SEPARADOR_METAS}{clave}: {valor}"
+    if cuerpo.endswith(token_first):
+        return cuerpo[: -len(token_first)] + fin
+    if token_first + SEPARADOR_PARES in cuerpo:
+        return cuerpo.replace(token_first + SEPARADOR_PARES, SEPARADOR_METAS, 1) + fin
+    # Fallback defensivo: no debería ocurrir para líneas parseadas.
+    return cuerpo + fin
+
+
+def cambiar_tipo(
+    ruta_proyecto: Path = Path("."),
+    *,
+    indice: int = 0,
+    nuevo_tipo: str,
+) -> ResultadoRetype:
+    """Cambia el tipo de un ítem de la cola (índice 1-based como `list`).
+
+    Spec: openspec/changes/add-queue-retype/specs/core-queue/spec.md
+    Edición mínima: solo el token `[tipo]` (y remoción de meta `autor` en
+    obra->autor). Preserva byte-stable el resto de la línea y las demás líneas.
+    No toca _meta/queue_drafts/ ni _meta/perfiles/. Sin LLM/config.
+    """
+    if nuevo_tipo not in TIPOS_COLA:
+        raise ValueError(
+            f"Tipo '{nuevo_tipo}' inválido; valores permitidos: {', '.join(TIPOS_COLA)}"
+        )
+
+    ruta = ruta_proyecto / ARCHIVO_COLA
+    estado = _leer_estado_lineas(ruta)
+    fila = _indice_a_fila(estado, indice)
+    item = estado.items[fila]
+
+    if item.tipo == nuevo_tipo:
+        return ResultadoRetype(
+            entidad=item.entidad,
+            tipo_anterior=item.tipo,
+            tipo_nuevo=nuevo_tipo,
+            estado=item.estado,
+        )
+
+    clave_nueva = (nuevo_tipo, clave_entidad(nuevo_tipo, item.entidad))
+    for i, otro in estado.items.items():
+        if i == fila:
+            continue
+        if clave_para_dedupe(otro) == clave_nueva and otro.estado in (
+            "pendiente",
+            "necesita_clarificación",
+        ):
+            return ResultadoRetype(
+                entidad=item.entidad,
+                tipo_anterior=item.tipo,
+                tipo_nuevo=nuevo_tipo,
+                estado=item.estado,
+                duplicado_linea=serializar_item(otro),
+            )
+
+    linea = estado.lineas[fila]
+    prefijo = f"- [{item.marca}] "
+    if not linea.startswith(prefijo + f"[{item.tipo}]"):
+        # Fallback defensivo para líneas parseadas con forma inesperada.
+        linea_nueva = linea.replace(f"[{item.tipo}]", f"[{nuevo_tipo}]", 1)
+    else:
+        linea_nueva = prefijo + f"[{nuevo_tipo}]" + linea[len(prefijo) + len(f"[{item.tipo}]") :]
+
+    autor_eliminado: Optional[str] = None
+    # La meta 'autor' solo es válida en ítems de tipo obra (gramática). Al salir
+    # de obra hacia cualquier otro tipo hay que eliminarla para que la línea parsee.
+    if item.tipo == "obra" and nuevo_tipo != "obra" and "autor" in item.metas:
+        autor_eliminado = item.metas["autor"]
+        linea_nueva = _quitar_meta_de_linea(linea_nueva, "autor", autor_eliminado)
+
+    estado.lineas[fila] = linea_nueva
+    _escribir_estado(ruta, estado)
+    return ResultadoRetype(
+        entidad=item.entidad,
+        tipo_anterior=item.tipo,
+        tipo_nuevo=nuevo_tipo,
+        estado=item.estado,
+        meta_autor_eliminada=autor_eliminado,
+    )
 
 
 def limpiar_cola(

@@ -3856,6 +3856,53 @@ def queue_remove(
     )
 
 
+@queue_app.command("retype")
+@_manejar_errores
+def queue_retype(
+    indice: str = typer.Argument(..., help="Índice 1-based mostrado por 'oc queue list'"),
+    tipo: str = typer.Option(..., "--tipo", help="autor | obra | concepto"),
+) -> None:
+    """Cambia el tipo de un ítem de la cola (sin tocar drafts ni perfiles)."""
+    from core.queue import TIPOS_COLA, cambiar_tipo
+
+    _validar_proyecto_queue()
+    if tipo not in TIPOS_COLA:
+        raise ValueError(
+            f"Tipo '{tipo}' inválido; valores permitidos: {', '.join(TIPOS_COLA)}"
+        )
+    try:
+        numero = int(indice)
+    except ValueError as exc:
+        raise ValueError(
+            f"Índice inválido: '{indice}'. Usa un número entero positivo."
+        ) from exc
+
+    resultado = cambiar_tipo(Path("."), indice=numero, nuevo_tipo=tipo)
+
+    if resultado.tipo_anterior == resultado.tipo_nuevo and resultado.duplicado_linea is None:
+        rich.print(f"[yellow]Aviso: el ítem ya es de tipo {escape(resultado.tipo_nuevo)}.[/yellow]")
+        raise typer.Exit(0)
+
+    if resultado.duplicado_linea is not None:
+        rich.print(f"[yellow]Aviso: ya existe en la cola: {escape(resultado.duplicado_linea)}[/yellow]")
+        raise typer.Exit(0)
+
+    if resultado.estado == "procesado":
+        rich.print("[yellow]Aviso: el ítem está procesado; el borrador existente no se regenera.[/yellow]")
+    if resultado.meta_autor_eliminada:
+        rich.print(
+            f"[yellow]Aviso: se eliminó la meta 'autor: {escape(resultado.meta_autor_eliminada)}' (solo válida en ítems obra).[/yellow]"
+        )
+    if resultado.estado in ("necesita_clarificación", "error"):
+        rich.print(
+            f"[yellow]Aviso: El ítem conserva estado '{escape(resultado.estado)}' del tipo anterior; 'oc queue process' no lo re-evaluará hasta que se resetee a 'pendiente'.[/yellow]"
+        )
+
+    rich.print(
+        f"[green]✓ Cambiado tipo: {escape('[' + resultado.tipo_anterior + ']')} {escape(resultado.entidad)} → {escape('[' + resultado.tipo_nuevo + ']')} {escape(resultado.entidad)}[/green]"
+    )
+
+
 @queue_app.command("clear")
 @_manejar_errores
 def queue_clear(

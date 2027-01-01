@@ -521,3 +521,16 @@ Elimina el ítem de la cola en el índice indicado.
 **Argumentos:**
 
 - `indice` — Índice 1-based mostrado por 'oc queue list'
+
+## `oc queue retype`
+
+Cambia el tipo de un ítem de la cola (sin tocar drafts ni perfiles).
+
+
+**Argumentos:**
+
+- `indice` — Índice 1-based mostrado por 'oc queue list'
+
+**Opciones:**
+
+- `--tipo` — autor | obra | concepto (requerido)

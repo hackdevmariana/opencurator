@@ -642,3 +642,258 @@ def test_limpiar_cola_estado_invalido(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Estado"):
         limpiar_cola(tmp_path, ("inexistente",))
+
+
+# --- queue retype (add-queue-retype) ---
+
+
+def _snapshot_dir(ruta: Path) -> dict[str, bytes]:
+    if not ruta.is_dir():
+        return {}
+    return {str(p.relative_to(ruta)): p.read_bytes() for p in sorted(ruta.rglob("*")) if p.is_file()}
+
+
+def test_cambiar_tipo_happy_path_edicion_minima(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = "# Cola de intenciones\n\n# comentario\n\n- [ ] [autor] Charles Murray — contexto: anarcocapitalismo, propiedad\n- [ ] [obra] Otra cosa\n"
+    cola.write_text(original, encoding="utf-8")
+
+    from core.queue import cambiar_tipo
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+
+    assert res.tipo_anterior == "autor"
+    assert res.tipo_nuevo == "concepto"
+    assert res.entidad == "Charles Murray"
+    assert res.duplicado_linea is None
+    texto = cola.read_text(encoding="utf-8")
+    lineas = texto.splitlines()
+    assert lineas[0] == "# Cola de intenciones"
+    assert lineas[2] == "# comentario"
+    assert lineas[4] == "- [ ] [concepto] Charles Murray — contexto: anarcocapitalismo, propiedad"
+    assert lineas[5] == "- [ ] [obra] Otra cosa"
+    # resto de la línea byte-idéntico salvo token
+    assert "anarcocapitalismo, propiedad" in lineas[4]
+
+
+def test_cambiar_tipo_indice_fuera_de_rango(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text("# Cola de intenciones\n\n- [ ] [autor] Ada\n", encoding="utf-8")
+    from core.queue import cambiar_tipo
+
+    for indice in (0, -1, 2):
+        before = cola.read_text(encoding="utf-8")
+        try:
+            cambiar_tipo(tmp_path, indice=indice, nuevo_tipo="obra")
+            assert False, "debió fallar"
+        except ValueError as exc:
+            assert "Índice" in str(exc)
+            assert "1 ítem(s)" in str(exc)
+        assert cola.read_text(encoding="utf-8") == before
+
+
+def test_cambiar_tipo_cola_vacia_o_ausente(tmp_path: Path) -> None:
+    from core.queue import cambiar_tipo
+    try:
+        cambiar_tipo(tmp_path, indice=1, nuevo_tipo="autor")
+        assert False
+    except ValueError as exc:
+        assert "0 ítem(s)" in str(exc)
+
+
+def test_cambiar_tipo_mismo_tipo_no_escribe(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = "- [ ] [autor] Ada Lovelace — contexto: pionera\n"
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="autor")
+    assert res.tipo_anterior == "autor"
+    assert res.tipo_nuevo == "autor"
+    assert res.duplicado_linea is None
+    assert cola.read_text(encoding="utf-8") == original
+
+
+def test_cambiar_tipo_tipo_invalido(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    from core.queue import cambiar_tipo
+    try:
+        cambiar_tipo(tmp_path, indice=1, nuevo_tipo="revista")
+        assert False
+    except ValueError as exc:
+        assert "autor, obra, concepto" in str(exc)
+
+
+def test_cambiar_tipo_obra_a_autor_elimina_meta_y_roundtrip(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = "- [x] [obra] La ética de la libertad — autor: Murray Rothbard · estado: ya_existe · procesado: 2026-01-01\n"
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo, leer_items
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="autor")
+    assert res.meta_autor_eliminada == "Murray Rothbard"
+    items = leer_items(tmp_path)
+    assert len(items) == 1
+    it = items[0]
+    assert it.tipo == "autor"
+    assert it.estado == "ya_existe"
+    assert it.metas.get("procesado") == "2026-01-01"
+    assert "autor" not in it.metas
+    # texto preserva orden/texto de metas restantes
+    linea = cola.read_text(encoding="utf-8").strip()
+    assert linea == "- [x] [autor] La ética de la libertad — estado: ya_existe · procesado: 2026-01-01"
+
+
+def test_cambiar_tipo_autor_a_obra_solo_token(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = "- [ ] [autor] Ada — contexto: pionera\n"
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo, leer_items
+    cambiar_tipo(tmp_path, indice=1, nuevo_tipo="obra")
+    assert cola.read_text(encoding="utf-8") == "- [ ] [obra] Ada — contexto: pionera\n"
+    assert leer_items(tmp_path)[0].tipo == "obra"
+
+
+def test_cambiar_tipo_procesado_preserva_borrador_y_no_toca_draft(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text("- [x] [autor] Ada — procesado: 2026-01-01 · borrador: _meta/queue_drafts/ada.md\n", encoding="utf-8")
+    draft = tmp_path / "_meta/queue_drafts/ada.md"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("contenido original\n", encoding="utf-8")
+    from core.queue import cambiar_tipo, leer_items
+    cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    it = leer_items(tmp_path)[0]
+    assert it.tipo == "concepto"
+    assert it.metas.get("borrador") == "_meta/queue_drafts/ada.md"
+    assert it.metas.get("procesado") == "2026-01-01"
+    assert draft.read_text(encoding="utf-8") == "contenido original\n"
+
+
+def test_cambiar_tipo_duplicado_activo_no_escribe(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "# Cola de intenciones\n\n"
+        "- [ ] [autor] Murray Rothbard — contexto: a\n"
+        "- [ ] [concepto] Murray Rothbard — contexto: b\n"
+    )
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    assert res.duplicado_linea is not None
+    assert "[concepto] Murray Rothbard" in res.duplicado_linea
+    assert cola.read_text(encoding="utf-8") == original
+
+
+def test_cambiar_tipo_duplicado_necesita_clarificacion(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "- [ ] [autor] Murray Rothbard\n"
+        "- [ ] [concepto] Murray Rothbard — estado: necesita_clarificación · candidatos: Murray Rothbard, Murray N. Rothbard\n"
+    )
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    assert res.duplicado_linea is not None
+    assert cola.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "linea,estado_esperado",
+    [
+        ("- [ ] [autor] Ada — contexto: x", "pendiente"),
+        ("- [ ] [autor] Ada — contexto: x · estado: necesita_clarificación · candidatos: A, B", "necesita_clarificación"),
+        ("- [ ] [autor] Ada — contexto: x · estado: error · detalle: boom", "error"),
+        ("- [x] [autor] Ada — procesado: 2026-01-01 · borrador: _meta/queue_drafts/ada.md", "procesado"),
+        ("- [x] [autor] Ada — estado: ya_existe · procesado: 2026-01-01", "ya_existe"),
+    ],
+)
+def test_cambiar_tipo_funciona_en_5_estados(tmp_path: Path, linea: str, estado_esperado: str) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text(linea + "\n", encoding="utf-8")
+    from core.queue import cambiar_tipo, leer_items
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    assert res.estado == estado_esperado
+    assert res.duplicado_linea is None
+    items = leer_items(tmp_path)
+    assert len(items) == 1
+    assert items[0].tipo == "concepto"
+    assert items[0].estado == estado_esperado
+
+
+def test_cambiar_tipo_no_toca_drafts_ni_perfiles(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    drafts = tmp_path / "_meta/queue_drafts"
+    perfiles = tmp_path / "_meta/perfiles"
+    drafts.mkdir(parents=True)
+    perfiles.mkdir(parents=True)
+    (drafts / "x.md").write_text("draft\n", encoding="utf-8")
+    (perfiles / "y.md").write_text("perfil\n", encoding="utf-8")
+    before_d = _snapshot_dir(drafts)
+    before_p = _snapshot_dir(perfiles)
+    from core.queue import cambiar_tipo
+    cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    assert _snapshot_dir(drafts) == before_d
+    assert _snapshot_dir(perfiles) == before_p
+
+
+def test_cambiar_tipo_preserva_lineas_no_objetivo_byte_a_byte(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "# Cola de intenciones\n"
+        "\n"
+        "  \n"
+        "# comentario\n"
+        "- [ ] [autor] Primero — contexto: a, b\n"
+        "- [ ] [obra] Segundo — autor: Alguien\n"
+    )
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo
+    cambiar_tipo(tmp_path, indice=2, nuevo_tipo="concepto")
+    lineas = cola.read_text(encoding="utf-8").splitlines()
+    assert lineas[0] == "# Cola de intenciones"
+    assert lineas[1] == ""
+    assert lineas[2] == "  "
+    assert lineas[3] == "# comentario"
+    assert lineas[4] == "- [ ] [autor] Primero — contexto: a, b"  # byte-idéntica
+    # obra->concepto: el tipo cambia y la meta autor se elimina (gramática: autor solo en obra)
+    assert lineas[5] == "- [ ] [concepto] Segundo"
+
+
+def test_cambiar_tipo_obra_a_concepto_elimina_meta_autor_por_gramatica(tmp_path: Path) -> None:
+    """Gramática: 'autor' meta solo válida en obra; al salir de obra se elimina."""
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    cola.write_text("- [ ] [obra] Libro — autor: Alguien · contexto: x\n", encoding="utf-8")
+    from core.queue import cambiar_tipo, leer_items
+    res = cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+    assert res.meta_autor_eliminada == "Alguien"
+    items = leer_items(tmp_path)
+    assert len(items) == 1
+    assert items[0].tipo == "concepto"
+    assert "autor" not in items[0].metas
+    assert items[0].metas.get("contexto") == "x"
+
+
+def test_cambiar_tipo_linea_malformada_falla_sin_escribir(tmp_path: Path) -> None:
+    cola = tmp_path / "_meta/queue.md"
+    cola.parent.mkdir(parents=True, exist_ok=True)
+    original = "- [ ] [autor] Ada\n- [ ] rota sin tipo\n"
+    cola.write_text(original, encoding="utf-8")
+    from core.queue import cambiar_tipo
+    try:
+        cambiar_tipo(tmp_path, indice=1, nuevo_tipo="concepto")
+        assert False
+    except ValueError as exc:
+        assert "Línea" in str(exc)
+    assert cola.read_text(encoding="utf-8") == original

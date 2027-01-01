@@ -801,3 +801,132 @@ def test_remove_clear_proyecto_no_inicializado_exit_2(runner, proyecto, args):
     assert r.exit_code == 2
     assert "Error:" in r.output
     assert "oc init" in r.output
+
+
+# --- queue retype (add-queue-retype) ---
+
+
+def test_retype_exito_mensaje_exacto(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Murray Rothbard — contexto: a\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "concepto"])
+    assert r.exit_code == 0, r.output
+    assert "✓ Cambiado tipo: [autor] Murray Rothbard → [concepto] Murray Rothbard" in r.output
+    assert (proyecto / "_meta/queue.md").read_text(encoding="utf-8") == "- [ ] [concepto] Murray Rothbard — contexto: a\n"
+
+
+def test_retype_indice_fuera_de_rango(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "99", "--tipo", "obra"])
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+    assert "fuera de rango" in r.output
+
+
+def test_retype_indice_no_entero(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "abc", "--tipo", "obra"])
+    assert r.exit_code == 2
+    assert "Índice inválido" in r.output
+
+
+def test_retype_tipo_invalido(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "revista"])
+    assert r.exit_code == 2
+    assert "autor, obra, concepto" in r.output
+
+
+def test_retype_mismo_tipo_amarillo_no_escribe(runner, proyecto):
+    _init(runner)
+    contenido = "- [ ] [autor] Ada\n"
+    (proyecto / "_meta/queue.md").write_text(contenido, encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "autor"])
+    assert r.exit_code == 0
+    assert "ya es de tipo" in r.output
+    assert (proyecto / "_meta/queue.md").read_text(encoding="utf-8") == contenido
+
+
+def test_retype_procesado_avisa(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [x] [autor] Ada — procesado: 2026-01-01 · borrador: _meta/queue_drafts/ada.md\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "concepto"])
+    assert r.exit_code == 0, r.output
+    assert "borrador existente no se regenera" in r.output
+    texto = (proyecto / "_meta/queue.md").read_text(encoding="utf-8")
+    assert "[concepto] Ada" in texto
+    assert "borrador: _meta/queue_drafts/ada.md" in texto
+
+
+def test_retype_obra_a_autor_avisa_y_parsea(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [obra] Ética — autor: Murray Rothbard · contexto: x\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "autor"])
+    assert r.exit_code == 0, r.output
+    assert "se eliminó la meta 'autor: Murray Rothbard'" in r.output
+    r2 = runner.invoke(app, ["queue", "list"])
+    assert r2.exit_code == 0, r2.output
+    assert "Ética" in r2.output
+
+
+def test_retype_necesita_clarificacion_avisa_estado(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text(
+        "- [ ] [concepto] Huerta de Soto — estado: necesita_clarificación · candidatos: A, B\n", encoding="utf-8"
+    )
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "autor"])
+    assert r.exit_code == 0, r.output
+    assert "El ítem conserva estado 'necesita_clarificación' del tipo anterior" in r.output
+    assert "no lo re-evaluará" in r.output
+
+
+def test_retype_duplicado_activo_no_escribe(runner, proyecto):
+    _init(runner)
+    contenido = (
+        "- [ ] [autor] Murray Rothbard\n"
+        "- [ ] [concepto] Murray Rothbard\n"
+    )
+    (proyecto / "_meta/queue.md").write_text(contenido, encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "concepto"])
+    assert r.exit_code == 0, r.output
+    assert "ya existe en la cola" in r.output
+    assert (proyecto / "_meta/queue.md").read_text(encoding="utf-8") == contenido
+
+
+def test_retype_proyecto_no_inicializado(runner, proyecto):
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "autor"])
+    assert r.exit_code == 2
+    assert "oc init" in r.output
+
+
+def test_retype_sin_config_funciona(runner, proyecto):
+    _init(runner)
+    # asegurar que no hay config.yaml
+    cfg = proyecto / "config.yaml"
+    if cfg.exists():
+        cfg.unlink()
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Ada\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "concepto"])
+    assert r.exit_code == 0, r.output
+
+
+def test_retype_malformada_exit_2(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] rota sin tipo\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "autor"])
+    assert r.exit_code == 2
+    assert "Error:" in r.output
+
+
+def test_retype_integra_con_queue_list(runner, proyecto):
+    _init(runner)
+    (proyecto / "_meta/queue.md").write_text("- [ ] [autor] Ada Lovelace\n", encoding="utf-8")
+    r = runner.invoke(app, ["queue", "retype", "1", "--tipo", "concepto"])
+    assert r.exit_code == 0, r.output
+    r2 = runner.invoke(app, ["queue", "list"])
+    assert r2.exit_code == 0
+    assert "concepto" in r2.output
+    assert "Ada Lovelace" in r2.output
