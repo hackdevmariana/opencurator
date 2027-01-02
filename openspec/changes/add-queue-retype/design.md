@@ -11,12 +11,12 @@
 
 1. Validate project (`_meta/` exists) → else red + exit 2.
 2. Validate `--tipo` against `TIPOS_COLA` → else red `Tipo '<x>' inválido; valores permitidos: autor, obra, concepto`, exit 2.
-3. Parse index as positive integer → else red `Índice inválido: '<s>'. Usa un número entero positivo.`, exit 2.
-4. Read `_meta/queue.md` (missing file = 0 items); resolve index over parsed items (comments/blanks excluded) → out of range red `Índice <n> fuera de rango (la cola tiene <m> ítem(s)).`, exit 2. Malformed line → red identifying line, exit 2 (no write).
+3. Parse index: the argument MUST be converted as an integer string (`int()` conversion). A non-integer string → red `Índice inválido: '<s>'. Usa un número entero positivo.`, exit 2. (Note: `"0"` / `"-1"` are integer strings and are handled in step 4 as out of range, not as "non-integer".)
+4. Read and parse `_meta/queue.md` (missing file = 0 items). Parsing validates grammar line by line (same parser as `list`/`remove`); the first line that does not match the canonical grammar aborts with a red error identifying the line, exit 2, **no write**. This happens during read, before index resolution (G1): `N` is only knowable after parsing, so malformed-line detection precedes the range check. Then resolve the index over the parsed item list (comments/blanks excluded, file order): an integer ≤ 0 or > N → red `Índice <n> fuera de rango (la cola tiene <m> ítem(s)).`, exit 2.
 5. Same type? → yellow `Aviso: el ítem ya es de tipo <tipo>.`, exit 0, **no write**.
-6. Duplicate active? Compute key `(nuevo_tipo, clave_entidad(nuevo_tipo, entidad))`; if another item in `pendiente`/`necesita_clarificación` holds it → yellow `Aviso: ya existe en la cola: <línea existente>`, exit 0, **no write** (mirror `add`).
-7. Mutate: rewrite ONLY the target line — replace the `[<tipo>]` token after the checkbox prefix; entity + metas (keys, values, order, spacing) + line ending byte-preserved. If old type = `obra` and new = `autor`: additionally remove the `autor:` meta segment; remaining metas keep relative order and text; result MUST parse.
-8. Emit yellow warnings (BEFORE the confirmation), as applicable (see warning matrix).
+6. Duplicate active? Compute key `(nuevo_tipo, clave_entidad(nuevo_tipo, entidad))`; if another item in `pendiente`/`necesita_clarificación` holds it → yellow `Aviso: ya existe en la cola: <línea existente>`, exit 0, **no write** (mirror `add`). The reported `<línea existente>` is the item's canonical serialization (same rendering as `add`), not the raw file text (G4).
+7. Mutate: rewrite ONLY the target line — replace the `[<tipo>]` token after the checkbox prefix; entity + metas (keys, values, order, spacing) + line ending byte-preserved. If old type = `obra` and new ≠ `obra`: additionally remove the `autor:` meta segment; remaining metas keep relative order and text; result MUST parse.
+8. Emit yellow warnings (BEFORE the green confirmation), as applicable (see warning matrix). When multiple warnings apply, emit them in this fixed order (G3): (1) procesado, (2) obra→non-obra `autor`-meta removal, (3) stale state (`necesita_clarificación`/`error`).
 9. Print green confirmation (last line): `✓ Cambiado tipo: [<viejo>] <entidad> → [<nuevo>] <entidad>` — exit 0.
 10. Never touch `_meta/queue_drafts/`, `_meta/perfiles/`, or `borrador:`/`procesado:` metas; all non-target lines byte-stable.
 
@@ -44,7 +44,7 @@
 | `error` | igual que `necesita_clarificación` con `estado='error'` | preserva detalle (D3); no auto-reset |
 | `obra → autor` (cualquier estado) | `Aviso: se eliminó la meta 'autor: <valor>' (solo válida en ítems obra).` | gramática: `autor` meta solo en `obra` (obligatorio eliminar) |
 
-Warnings are emitted before the green confirmation.
+Warnings are emitted before the green confirmation. When several apply, the fixed order is: (1) `procesado`, (2) `obra → autor` meta removal, (3) stale state (`necesita_clarificación`/`error`) (G3, matches implementation).
 
 ## Minimal-edit rationale
 
@@ -59,7 +59,7 @@ Warnings are emitted before the green confirmation.
 ### Core (`tests/core/test_queue_core.py`)
 
 - C1 happy path: type token changes; contexto/meta byte-identical; other lines (header/comment/blank/non-target) byte-identical; line ending preserved.
-- C2 index out of range (0, negative, N+1) and empty/missing queue → `ValueError` with count, file unchanged.
+- C2 index out of range (0, negative, N+1) and empty/missing queue → `ValueError` with count `Índice <n> fuera de rango (la cola tiene <m> ítem(s)).`, file unchanged. (A non-integer index is the CLI's responsibility: `Índice inválido: '<s>'. Usa un número entero positivo.`; see X3/G2.)
 - C3 same type → no-op, file not written.
 - C4 invalid tipo → `ValueError` listing `TIPOS_COLA`, no write.
 - C5 `obra → autor` removes `autor` meta; remaining metas keep order/text; resulting line round-trips through `leer_items` (same state, type changed).
@@ -82,7 +82,7 @@ Warnings are emitted before the green confirmation.
 - X7 `procesado` → yellow draft-not-regenerated warning, exit 0.
 - X8 `obra → autor` → yellow warning with removed value, exit 0, `oc queue list` still renders.
 - X9 `necesita_clarificación` → yellow stale-state warning (exact D3 text), exit 0.
-- X10 duplicate → yellow "ya existe en la cola", exit 0, file unchanged.
+- X10 duplicate → yellow "ya existe en la cola" naming the existing line in canonical serialization (mirror `add`), exit 0, file unchanged.
 - X11 project not initialized → red exit 2.
 - X12 no `config.yaml` → succeeds.
 - X13 malformed queue line → red exit 2.

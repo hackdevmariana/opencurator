@@ -11,20 +11,27 @@ parsed items, comments and blank lines excluded). `--tipo` MUST be required and
 MUST accept only `autor`, `obra`, `concepto`. Only a single index is accepted.
 
 Validation MUST be deterministic in this order: (1) project initialized,
-(2) `--tipo` value, (3) index integer and range, (4) same-type no-op,
-(5) duplicate check, (6) mutation.
+(2) `--tipo` value, (3) index is an integer string (`int()` conversion;
+a non-integer string fails here), (4) read/parse queue (a malformed line aborts
+here, before index resolution), (5) index in range 1..N (integer ≤0 or >N fails
+here; N comes from the parsed item list), (6) same-type no-op, (7) duplicate
+check, (8) mutation. G1: malformed-line detection happens during read/parse and
+therefore precedes range resolution (N is only knowable after parsing). G2:
+`"0"`/`"-1"` are integer strings (pass step 3) and fail as out-of-range at step 5.
 
-- Project not initialized → red error suggesting `oc init`, exit 2.
-- `--tipo` invalid → red error listing the valid types (`autor, obra, concepto`), exit 2.
-- Index not a positive integer → red error identifying the invalid index, exit 2.
-- Index out of range → red error identifying the index and the item count, exit 2.
-- Malformed queue line → red error identifying the line, exit 2.
+- Project not initialized → red `No se encontró '_meta/'. Ejecuta 'oc init' primero.`, exit 2.
+- `--tipo` invalid → red `Tipo '<x>' inválido; valores permitidos: autor, obra, concepto`, exit 2.
+- Index not an integer string → red `Índice inválido: '<s>'. Usa un número entero positivo.`, exit 2.
+- Index out of range (integer ≤0 or >N, including empty queue) → red `Índice <n> fuera de rango (la cola tiene <m> ítem(s)).`, exit 2.
+- Malformed queue line → red error identifying the line (parser message), exit 2.
 - Same type → yellow `Aviso: el ítem ya es de tipo <tipo>.`, exit 0, no write.
-- Duplicate active target → yellow `Aviso: ya existe en la cola: <existing line>`, exit 0, no write (mirrors `add`).
+- Duplicate active target → yellow `Aviso: ya existe en la cola: <existing line>` (canonical serialization of the existing item, mirror `add`), exit 0, no write.
 
 On success the command MUST print, after any warnings, the green confirmation
 `✓ Cambiado tipo: [<old tipo>] <entidad> → [<new tipo>] <entidad>` and exit 0.
-Warnings MUST be yellow and printed BEFORE the confirmation:
+Warnings MUST be yellow and printed BEFORE the confirmation. When several apply,
+they MUST be emitted in this fixed order (G3): (1) procesado, (2) obra→non-obra
+`autor`-meta removal, (3) stale state (`necesita_clarificación`/`error`).
 - item in state `procesado`: `Aviso: el ítem está procesado; el borrador existente no se regenera.`
 - change from `obra` to a non-`obra` type (the `autor` metadata is removed): `Aviso: se eliminó la meta 'autor: <valor>' (solo válida en ítems obra).`
 - item in state `necesita_clarificación` or `error`: `Aviso: El ítem conserva estado '<estado>' del tipo anterior; 'oc queue process' no lo re-evaluará hasta que se resetee a 'pendiente'.`
@@ -71,3 +78,11 @@ remain byte-stable.
 #### Scenario: retype rejects a malformed queue file
 - **WHEN** `oc queue retype 1 --tipo obra` reads a line that does not match the canonical grammar
 - **THEN** a red error identifying the malformed line is printed and the command exits 2
+
+#### Scenario: a missing --tipo is a usage error
+- **WHEN** `oc queue retype 1` is invoked without `--tipo`
+- **THEN** Typer reports `Missing option '--tipo'` as a usage error and the command exits 2 without writing
+
+#### Scenario: retyping is visible in oc queue list
+- **WHEN** an item is retyped successfully and `oc queue list` runs afterwards
+- **THEN** the list shows the item under the new type (and the same 1-based index)

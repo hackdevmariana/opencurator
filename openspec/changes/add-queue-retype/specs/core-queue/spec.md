@@ -21,7 +21,13 @@ text.
 A type change MUST NOT create a second active line: if another item already in
 state `pendiente` or `necesita_clarificación` holds the resulting type with the
 same normalized entity key, the operation MUST NOT write the file and MUST
-report the existing line, following the same duplicate rule as `add`.
+report the existing line in its canonical serialization (same rendering as
+`add`), following the same duplicate rule as `add`.
+
+A malformed queue line MUST abort the operation before index resolution and
+before any write: reading/parsing validates grammar line by line (same parser as
+`leer_items`/`list`/`remove`), so a line that does not match the canonical
+grammar raises the parser's identifying error and no mutation occurs.
 
 A type change MUST NOT modify or delete anything under `_meta/queue_drafts/` or
 `_meta/perfiles/`, MUST NOT alter the `borrador`/`procesado` metadata of a
@@ -49,8 +55,8 @@ processed item, and MUST NOT require `config.yaml` or an LLM.
 
 #### Scenario: an out-of-range index fails without writing
 - **WHEN** the requested index is 0, negative, or greater than the item count (including an empty or missing queue file)
-- **THEN** an error identifying the index and the item count is raised and the file is unchanged
+- **THEN** a `ValueError` with the message `Índice <n> fuera de rango (la cola tiene <m> ítem(s)).` is raised and the file is unchanged
 
 #### Scenario: a malformed queue file is rejected
 - **WHEN** reading `_meta/queue.md` hits a line that does not match the canonical grammar
-- **THEN** an error identifying the malformed line is raised and the file is unchanged
+- **THEN** a `ValueError` identifying the malformed line (the parser's grammar error, e.g. `Línea <n> de '_meta/queue.md' no cumple la gramática: ...`) is raised before index resolution and the file is unchanged
